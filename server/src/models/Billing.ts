@@ -1,0 +1,34 @@
+import { Schema, model } from "mongoose";
+import { cleanJSON } from "./plugins";
+
+const planEnum = ["basic", "standard", "premium"];
+
+const subscriptionSchema = new Schema(
+  {
+    user: { type: Schema.Types.ObjectId, ref: "User", required: true, unique: true },
+    plan: { type: String, enum: planEnum, required: true },
+    currentPeriodEnd: { type: Date, required: true },
+    cancelAtPeriodEnd: { type: Boolean, default: false },
+    pendingPlan: { type: String, enum: planEnum }, // downgrade that applies when you renew
+  },
+  { timestamps: true },
+);
+export const Subscription = model("Subscription", subscriptionSchema);
+
+const paymentSchema = new Schema(
+  {
+    user: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    plan: { type: String, enum: planEnum, required: true },
+    amountPaise: { type: Number, required: true },
+    razorpayOrderId: { type: String, required: true, unique: true },
+    razorpayPaymentId: { type: String },
+    status: { type: String, enum: ["created", "paid", "failed"], default: "created" },
+  },
+  { timestamps: true },
+);
+cleanJSON(paymentSchema);
+export const Payment = model("Payment", paymentSchema);
+
+/** One row per processed webhook event; the unique id makes processing idempotent. */
+const webhookEventSchema = new Schema({ eventId: { type: String, required: true, unique: true }, createdAt: { type: Date, default: Date.now, expires: 60 * 60 * 24 * 30 } });
+export const WebhookEvent = model("WebhookEvent", webhookEventSchema);

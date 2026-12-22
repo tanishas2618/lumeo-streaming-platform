@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+
+# Build output
+.next/
+dist/
+coverage/
+build/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Uploaded media
+server/storage/images/
+server/storage/videos/
+server/uploads/
+
+# Logs and temporary files
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+
+# Editors
+.vscode/
+.idea/
