@@ -13,7 +13,7 @@ type Props = { params: Promise<{ id: string }> };
 export async function generateMetadata({ params }: Props) {
   const { id } = await params;
   const detail = await titlesApi.detail(id).catch(() => null);
-  return { title: detail ? `${detail.title.title} Â· Lumeo` : "Lumeo" };
+  return { title: detail ? `${detail.title.title} Ã‚Â· Lumeo` : "Lumeo" };
 }
 
 export default function TitlePage({ params }: Props) {
@@ -45,17 +45,31 @@ async function TitleContent({ params }: Props) {
 
   return (
     <main>
-      <section className="relative flex min-h-[55vh] items-end" style={artStyle(t.slug)}>
+      <section
+        className="relative flex min-h-[55vh] items-end overflow-hidden bg-cover bg-center"
+        style={{
+          ...artStyle(t.slug),
+          ...(t.backdropUrl ? {
+            backgroundImage: `url("${t.backdropUrl}")`,
+            backgroundSize: "cover",
+            backgroundPosition: "center",
+          } : {}),
+        }}
+      >
         <div className="absolute inset-0 bg-gradient-to-t from-canvas via-canvas/50 to-transparent" aria-hidden="true" />
+        <div className="absolute inset-0 bg-gradient-to-r from-canvas/80 via-canvas/30 to-transparent" aria-hidden="true" />
         <div className="relative mx-auto w-full max-w-5xl px-4 pb-10 pt-32 md:px-12">
-          <p className="mb-3 text-xs font-medium uppercase tracking-widest text-accent">{t.type === "series" ? "Series" : "Film"}</p>
-          <h1 className="font-display text-4xl font-semibold md:text-5xl">{t.title}</h1>
-          <p className="mt-3 flex flex-wrap items-center gap-x-3 text-sm text-ink-muted">
-            <span>{t.year}</span>
-            <span className="rounded-sm border border-ink-faint px-1.5 text-xs">{t.maturity}</span>
-            {t.runtime && <span>{formatRuntime(t.runtime)}</span>}
-            {seasons && <span>{seasons.length} {seasons.length === 1 ? "season" : "seasons"}</span>}
-          </p>
+          <div>
+            <p className="mb-3 text-xs font-medium uppercase tracking-widest text-accent">{t.type === "series" ? "Series" : "Film"}</p>
+            <h1 className="font-display text-4xl font-semibold md:text-5xl">{t.title}</h1>
+            <p className="mt-3 flex flex-wrap items-center gap-x-3 text-sm text-ink-muted">
+              <span>{t.year}</span>
+              <span className="rounded-sm border border-ink-faint px-1.5 text-xs">{t.maturity}</span>
+              {t.runtime && <span>{formatRuntime(t.runtime)}</span>}
+              {seasons && <span>{seasons.length} {seasons.length === 1 ? "season" : "seasons"}</span>}
+            </p>
+          </div>
+
         </div>
       </section>
 

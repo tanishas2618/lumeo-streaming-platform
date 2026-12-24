@@ -1,11 +1,23 @@
-import { ButtonLink } from "@/components/ui/Button";
+﻿import { ButtonLink } from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { artStyle, formatRuntime } from "@/lib/title-utils";
 import type { Title } from "@/lib/types";
 
 export function Hero({ title }: { title: Title }) {
   return (
-    <section className="relative flex min-h-[70vh] items-end overflow-hidden md:min-h-[80vh]" style={artStyle(title.slug)}>
+    <section
+      className="relative flex min-h-[70vh] items-end overflow-hidden bg-cover bg-center md:min-h-[80vh]"
+      style={{
+        ...artStyle(title.slug),
+        ...(title.backdropUrl
+          ? {
+              backgroundImage: `url("${title.backdropUrl}")`,
+              backgroundSize: "cover",
+              backgroundPosition: "center",
+            }
+          : {}),
+      }}
+    >
       <div className="absolute inset-0 bg-gradient-to-t from-canvas via-canvas/40 to-transparent" aria-hidden="true" />
       <div className="absolute inset-0 bg-gradient-to-r from-canvas/80 via-transparent to-transparent" aria-hidden="true" />
       <div className="relative w-full max-w-[1600px] px-4 pb-16 md:px-12 md:pb-24">

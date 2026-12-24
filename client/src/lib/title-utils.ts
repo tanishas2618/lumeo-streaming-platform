@@ -13,6 +13,14 @@ export function formatRuntime(minutes: number): string {
 /** Deterministic dark gradient per title, shown when a title has no artwork yet. */
 export function artStyle(seed: string): React.CSSProperties {
   let hue = 0;
-  for (const ch of seed) hue = (hue * 31 + ch.charCodeAt(0)) % 360;
-  return { background: `linear-gradient(135deg, hsl(${hue} 42% 24%), hsl(${(hue + 45) % 360} 38% 7%))` };
+
+  for (const ch of seed) {
+    hue = (hue * 31 + ch.charCodeAt(0)) % 360;
+  }
+
+  return {
+    backgroundImage: `linear-gradient(135deg, hsl(${hue} 42% 24%), hsl(${(hue + 45) % 360} 38% 7%))`,
+    backgroundSize: "cover",
+    backgroundPosition: "center",
+  };
 }

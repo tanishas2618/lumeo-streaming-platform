@@ -73,7 +73,7 @@ export default function EditTitle() {
   };
 
   if (failed) return <p className="text-danger">Could not load this title.</p>;
-  if (!t) return <p className="text-ink-muted">Loadingâ€¦</p>;
+  if (!t) return <p className="text-ink-muted">LoadingÃ¢â‚¬Â¦</p>;
 
   const save = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -91,7 +91,7 @@ export default function EditTitle() {
   return (
     <div className="space-y-8">
       <div className="flex items-center gap-3">
-        <Link href="/admin/titles" className="text-sm text-accent underline">â† Titles</Link>
+        <Link href="/admin/titles" className="text-sm text-accent underline">Ã¢â€ Â Titles</Link>
         <h1 className="font-display text-2xl font-semibold">{t.title}</h1>
       </div>
 
@@ -109,11 +109,29 @@ export default function EditTitle() {
         <Button type="submit" className="md:col-span-2">Save changes</Button>
       </form>
 
-      <section className="grid gap-4 rounded-card border border-line bg-surface p-4 md:grid-cols-2">
-        <FileUpload label="Poster (JPEG, PNG, WebP, up to 5 MB)" path={`/api/admin/titles/${id}/poster`} accept="image/jpeg,image/png,image/webp" done={t.posterUrl ? "uploaded" : null} onUploaded={() => void load()} />
-        <FileUpload label="Backdrop (JPEG, PNG, WebP, up to 5 MB)" path={`/api/admin/titles/${id}/backdrop`} accept="image/jpeg,image/png,image/webp" done={t.backdropUrl ? "uploaded" : null} onUploaded={() => void load()} />
-        {t.type === "movie" && <FileUpload label="Video (MP4 or WebM)" path={`/api/admin/titles/${id}/video`} accept="video/mp4,video/webm" done={t.hasVideo ? "uploaded" : null} onUploaded={() => void load()} />}
-      </section>
+      <section className="grid gap-6 rounded-card border border-line bg-surface p-4 md:grid-cols-2">
+  <div className="space-y-3">
+    <h3 className="text-sm font-semibold">Poster Preview</h3>
+    {t.posterUrl ? (
+      <img src={t.posterUrl} alt={`${t.title} poster`} className="w-40 rounded-lg border border-line object-cover" />
+    ) : (
+      <div className="flex aspect-[2/3] w-40 items-center justify-center rounded-lg border border-dashed border-line text-sm text-ink-muted">No poster uploaded</div>
+    )}
+    <FileUpload label="Replace Poster (JPEG, PNG, WebP, up to 5 MB)" path={`/api/admin/titles/${id}/poster`} accept="image/jpeg,image/png,image/webp" done={t.posterUrl ? "uploaded" : null} onUploaded={() => void load()} />
+  </div>
+
+  <div className="space-y-3">
+    <h3 className="text-sm font-semibold">Backdrop Preview</h3>
+    {t.backdropUrl ? (
+      <img src={t.backdropUrl} alt={`${t.title} backdrop`} className="aspect-video w-full rounded-lg border border-line object-cover" />
+    ) : (
+      <div className="flex aspect-video w-full items-center justify-center rounded-lg border border-dashed border-line text-sm text-ink-muted">No backdrop uploaded</div>
+    )}
+    <FileUpload label="Replace Backdrop (JPEG, PNG, WebP, up to 5 MB)" path={`/api/admin/titles/${id}/backdrop`} accept="image/jpeg,image/png,image/webp" done={t.backdropUrl ? "uploaded" : null} onUploaded={() => void load()} />
+  </div>
+
+  {t.type === "movie" && <FileUpload label="Video (MP4 or WebM)" path={`/api/admin/titles/${id}/video`} accept="video/mp4,video/webm" done={t.hasVideo ? "uploaded" : null} onUploaded={() => void load()} />}
+</section>
 
       {t.type === "series" && (
         <section className="space-y-4">
@@ -132,7 +150,7 @@ export default function EditTitle() {
                 const ep = asEp(raw);
                 return (
                   <div key={ep.id} className="grid items-end gap-2 border-t border-line pt-3 md:grid-cols-2">
-                    <p className="text-sm"><b>E{ep.number}</b> {ep.name} <span className="text-ink-muted">Â· intro {ep.introStart ?? "â€“"}s to {ep.introEnd ?? "â€“"}s</span></p>
+                    <p className="text-sm"><b>E{ep.number}</b> {ep.name} <span className="text-ink-muted">Ã‚Â· intro {ep.introStart ?? "Ã¢â‚¬â€œ"}s to {ep.introEnd ?? "Ã¢â‚¬â€œ"}s</span></p>
                     <div className="flex justify-end"><Button size="sm" variant="danger" onClick={() => setDel({ kind: "episode", id: ep.id, label: `Episode ${ep.number}, ${ep.name}` })}>Delete</Button></div>
                     <FileUpload label="Video" path={`/api/admin/episodes/${ep.id}/video`} accept="video/mp4,video/webm" done={ep.hasVideo ? "uploaded" : null} onUploaded={() => void load()} />
                   </div>

@@ -15,6 +15,7 @@ export type Title = {
   synopsis: string;
   cast: string[];
   posterUrl?: string;
+  backdropUrl?: string;
   featured?: boolean;
   hasVideo?: boolean;
 };
