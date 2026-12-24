@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { isValidObjectId } from "mongoose";
 import { env } from "../config/env";
 import { Episode } from "../models/Episode";
@@ -7,6 +9,7 @@ import { WatchProgress } from "../models/WatchProgress";
 import { AppError } from "../utils/AppError";
 import { audit, type Actor } from "./admin.service";
 import { checkFile, imageDir, removeIfUnused, videoDir } from "./upload";
+import { deleteR2Object, getR2PublicUrl, isR2Enabled, uploadToR2 } from "./r2.service";
 
 const need = <T>(v: T, what: string): NonNullable<T> => {
   if (!v) throw new AppError(404, `${what} not found`);
@@ -14,37 +17,150 @@ const need = <T>(v: T, what: string): NonNullable<T> => {
 };
 const ok = (id: string) => isValidObjectId(id);
 
+function contentType(filename: string, kind: "video" | "image"): string {
+  const ext = path.extname(filename).toLowerCase();
+  const types: Record<string, string> = {
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+  };
+  const result = types[ext];
+  if (!result || (kind === "video" ? !result.startsWith("video/") : !result.startsWith("image/"))) {
+    throw new AppError(400, "Unsupported file type");
+  }
+  return result;
+}
+
+async function storeUpload(file: Express.Multer.File, kind: "video" | "image"): Promise<string> {
+  const filename = checkFile(file, kind);
+
+  let enabled: boolean;
+  try {
+    enabled = isR2Enabled();
+  } catch (error) {
+    fs.rmSync(file.path, { force: true });
+    throw error;
+  }
+
+  if (!enabled) return filename;
+
+  const key = `${kind === "video" ? "videos" : "images"}/${filename}`;
+
+  try {
+    await uploadToR2(key, file.path, contentType(filename, kind), kind);
+    return key;
+  } finally {
+    fs.rmSync(file.path, { force: true });
+  }
+}
+
+async function rollbackR2(key: string) {
+  if (key.startsWith("videos/") || key.startsWith("images/")) {
+    await deleteR2Object(key, key.startsWith("videos/") ? "video" : "image").catch(() => undefined);
+  }
+}
+
+async function removeOldImageIfUnused(oldUrl: string | null | undefined, imageName: string) {
+  if (!oldUrl) return;
+
+  const stillUsed = await Title.exists({
+    $or: [{ posterUrl: oldUrl }, { backdropUrl: oldUrl }],
+  });
+  if (stillUsed) return;
+
+  if (imageName.startsWith("images/")) {
+    if (isR2Enabled()) await deleteR2Object(imageName, "image").catch(() => undefined);
+    return;
+  }
+
+  if (!imageName.includes("/") && !imageName.includes("..")) {
+    fs.rmSync(path.join(imageDir, imageName), { force: true });
+  }
+}
+
+function oldImageKey(url: string | null | undefined): string | undefined {
+  if (!url) return undefined;
+
+  const publicBase = env.R2_PUBLIC_URL?.replace(/\/+$/, "");
+  if (publicBase && url.startsWith(`${publicBase}/images/`)) {
+    return url.slice(publicBase.length + 1);
+  }
+
+  const marker = "/media/images/";
+  const index = url.lastIndexOf(marker);
+  if (index >= 0) return url.slice(index + marker.length);
+
+  return undefined;
+}
+
 export async function getTitle(id: string) {
   return need(ok(id) ? await Title.findById(id) : null, "Title");
 }
 
 export async function uploadTitleVideo(a: Actor, id: string, file?: Express.Multer.File) {
-  const key = checkFile(file, "video");
+  if (!file) throw new AppError(400, "Choose a file to upload");
+
   let t;
   try {
     t = await getTitle(id);
   } catch (e) {
-    await removeIfUnused(videoDir, key);
+    fs.rmSync(file.path, { force: true });
     throw e;
   }
-  if (t.type !== "movie") throw new AppError(400, "Upload videos to episodes for a series");
+
+  if (t.type !== "movie") {
+    fs.rmSync(file.path, { force: true });
+    throw new AppError(400, "Upload videos to episodes for a series");
+  }
+
+  const key = await storeUpload(file, "video");
   const old = t.videoKey;
-  t.videoKey = key;
-  await t.save();
+
+  try {
+    t.videoKey = key;
+    await t.save();
+  } catch (e) {
+    await rollbackR2(key);
+    if (!key.includes("/")) fs.rmSync(path.join(videoDir, key), { force: true });
+    throw e;
+  }
+
   await removeIfUnused(videoDir, old);
   await audit(a, "title.video", `Uploaded video for "${t.title}"`, id);
   return t;
 }
 
 export async function uploadTitleImage(a: Actor, id: string, kind: "poster" | "backdrop", file?: Express.Multer.File) {
-  const name = checkFile(file, "image");
-  const t = await getTitle(id);
-  const url = `${env.PUBLIC_API_URL ?? `http://localhost:${env.PORT}`}/media/images/${name}`;
+  if (!file) throw new AppError(400, "Choose a file to upload");
+
+  const t = await getTitle(id).catch((e) => {
+    fs.rmSync(file.path, { force: true });
+    throw e;
+  });
+
+  const name = await storeUpload(file, "image");
+  const url = name.startsWith("images/")
+    ? getR2PublicUrl(name)
+    : `${env.PUBLIC_API_URL ?? `http://localhost:${env.PORT}`}/media/images/${name}`;
+
   const field = kind === "poster" ? "posterUrl" : "backdropUrl";
-  const old = t[field]?.split("/media/images/")[1];
-  t[field] = url;
-  await t.save();
-  if (old && !old.includes("/") && !(await Title.exists({ $or: [{ posterUrl: { $regex: old } }, { backdropUrl: { $regex: old } }] }))) await removeIfUnused(imageDir, old).catch(() => undefined);
+  const oldUrl = t[field];
+  const oldKey = oldImageKey(oldUrl);
+
+  try {
+    t[field] = url;
+    await t.save();
+  } catch (e) {
+    await rollbackR2(name);
+    if (!name.includes("/")) fs.rmSync(path.join(imageDir, name), { force: true });
+    throw e;
+  }
+
+  if (oldKey) await removeOldImageIfUnused(oldUrl, oldKey);
+
   await audit(a, "title.image", `Uploaded ${kind} for "${t.title}"`, id);
   return t;
 }
@@ -104,15 +220,26 @@ export async function deleteEpisode(a: Actor, id: string) {
 }
 
 export async function uploadEpisodeVideo(a: Actor, id: string, file?: Express.Multer.File) {
-  const key = checkFile(file, "video");
+  if (!file) throw new AppError(400, "Choose a file to upload");
+
   const e = await Episode.findById(ok(id) ? id : null);
   if (!e) {
-    await removeIfUnused(videoDir, key);
+    fs.rmSync(file.path, { force: true });
     throw new AppError(404, "Episode not found");
   }
+
+  const key = await storeUpload(file, "video");
   const old = e.videoKey;
-  e.videoKey = key;
-  await e.save();
+
+  try {
+    e.videoKey = key;
+    await e.save();
+  } catch (error) {
+    await rollbackR2(key);
+    if (!key.includes("/")) fs.rmSync(path.join(videoDir, key), { force: true });
+    throw error;
+  }
+
   await removeIfUnused(videoDir, old);
   await audit(a, "episode.video", `Uploaded video for S${e.seasonNumber} E${e.number}`, id);
   return e;

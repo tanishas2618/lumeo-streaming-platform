@@ -17,6 +17,13 @@ const schema = z.object({
   SMTP_USER: z.string().optional(),
   SMTP_PASS: z.string().optional(),
   IMAGE_DIR: z.string().default("storage/images"),
+  // Optional Cloudflare R2 storage configuration.
+  R2_ACCOUNT_ID: z.string().optional(),
+  R2_ACCESS_KEY_ID: z.string().optional(),
+  R2_SECRET_ACCESS_KEY: z.string().optional(),
+  R2_VIDEO_BUCKET_NAME: z.string().optional(),
+  R2_IMAGE_BUCKET_NAME: z.string().optional(),
+  R2_PUBLIC_URL: z.string().url().optional(),
   PUBLIC_API_URL: z.string().url().optional(),
   MAX_VIDEO_MB: z.coerce.number().int().positive().default(500),
   // Number of reverse proxies in front of the API (1 on most hosts). Needed for correct client IPs and rate limits.
