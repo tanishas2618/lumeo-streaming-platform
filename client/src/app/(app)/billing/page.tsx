@@ -130,7 +130,9 @@ export default function BillingPage() {
           {active ? `You are on ${billing!.plan}. ${billing!.cancelAtPeriodEnd ? `It ends on ${end}.` : `Paid through ${end}.`}` : billing?.status === "expired" ? `Your ${billing.plan} plan ended on ${end}.` : "Choose a plan to start watching."}
           {active && billing!.pendingPlan && ` You will move to ${billing!.pendingPlan} when you next renew.`}
         </p>
-        <p className="mt-1 text-sm text-ink-faint">Test mode: no real money is charged. Plans last 30 days and do not renew by themselves.</p>
+        <p className="mt-1 text-sm text-ink-faint">
+  New plan purchases are currently unavailable. Your existing subscription remains active until its end date.
+</p>
       </header>
 
       <section className="grid gap-4 md:grid-cols-3">
@@ -151,8 +153,10 @@ export default function BillingPage() {
               ) : cheaper ? (
                 <Button variant="secondary" loading={busy === p.id} onClick={() => run(p.id, async () => void setBilling(await billingApi.downgrade(p.id)))}>Downgrade at renewal</Button>
               ) : (
-                <Button loading={busy === p.id} onClick={() => subscribe(p)}>{active ? "Upgrade" : billing?.status === "expired" ? "Renew" : "Subscribe"}</Button>
-              )}
+  <Button variant="secondary" disabled>
+    Payments unavailable
+  </Button>
+)}
             </div>
           );
         })}
