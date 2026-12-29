@@ -50,7 +50,7 @@ async function TitleContent({ params }: Props) {
         style={{
           ...artStyle(t.slug),
           ...(t.backdropUrl ? {
-            backgroundImage: `url("${t.backdropUrl}")`,
+            backgroundImage: `url("${t.backdropUrl.replace("/artwork/images/", "/artwork/webp/").replace(/\.png(?=($|\?))/i, ".webp")}")`,
             backgroundSize: "cover",
             backgroundPosition: "center",
           } : {}),

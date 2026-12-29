@@ -1,17 +1,22 @@
-﻿import { ButtonLink } from "@/components/ui/Button";
+﻿
+import { ButtonLink } from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { artStyle, formatRuntime } from "@/lib/title-utils";
 import type { Title } from "@/lib/types";
 
 export function Hero({ title }: { title: Title }) {
+  const optimizedBackdropUrl = title.backdropUrl
+  ?.replace("/artwork/images/", "/artwork/webp/")
+  .replace(/\.png(?=($|\?))/i, ".webp");
+
   return (
     <section
       className="relative flex min-h-[70vh] items-end overflow-hidden bg-cover bg-center md:min-h-[80vh]"
       style={{
         ...artStyle(title.slug),
-        ...(title.backdropUrl
+        ...(optimizedBackdropUrl
           ? {
-              backgroundImage: `url("${title.backdropUrl}")`,
+              backgroundImage: `url("${optimizedBackdropUrl}")`,
               backgroundSize: "cover",
               backgroundPosition: "center",
             }
