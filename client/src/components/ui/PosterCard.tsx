@@ -13,6 +13,7 @@ export function PosterCard({ href, title, posterUrl, meta }: PosterCardProps) {
   return (
     <Link
       href={href}
+      prefetch={false}
       className="group relative block aspect-[2/3] w-full overflow-hidden rounded-card bg-raised shadow-card transition duration-300 hover:z-10 hover:scale-105 hover:shadow-pop focus-visible:scale-105"
     >
       {posterUrl ? (
