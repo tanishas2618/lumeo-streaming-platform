@@ -14,7 +14,8 @@ build/
 
 # Uploaded media
 server/storage/images/
-server/storage/videos/
+server/storage/videos/*
+!server/storage/videos/sample.mp4
 server/uploads/
 
 # Logs and temporary files
