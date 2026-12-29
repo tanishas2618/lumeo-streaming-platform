@@ -107,5 +107,27 @@ export async function exportCsv(a: Actor, kind: "users" | "payments" | "titles" 
     logins: { rows: await LoginEvent.find().sort({ createdAt: -1 }).limit(10000), cols: ["email", "success", "suspicious", "reason", "ip", "createdAt"] },
   }[kind];
   await audit(a, "export", `Exported ${kind} as CSV`);
-  return [src.cols.join(","), ...src.rows.map((r) => src.cols.map((c) => cell((r as unknown as Record<string, unknown>)[c])).join(","))].join("\n");
+  return [
+  src.cols.join(","),
+  ...src.rows.map((r) => {
+    const row = r as unknown as Record<string, unknown>;
+    const isMock =
+      kind === "payments" &&
+      String(row.razorpayOrderId ?? "").startsWith("mock_order_");
+
+    return src.cols
+      .map((c) => {
+        if (isMock && c === "razorpayOrderId") {
+          return cell("Mock checkout");
+        }
+
+        if (isMock && c === "status") {
+          return cell("Simulated (Mock)");
+        }
+
+        return cell(row[c]);
+      })
+      .join(",");
+  }),
+].join("\n");
 }
