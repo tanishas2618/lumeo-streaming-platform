@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit",
     "make-admin": "tsx src/scripts/make-admin.ts",
     "seed": "tsx src/scripts/seed.ts",
-    "test": "tsx --test --test-concurrency=1 src/tests/*.test.ts"
+    "test": "tsx --import dotenv/config --test --test-concurrency=1 src/tests/*.test.ts"
   },
   "keywords": [],
   "author": "",
