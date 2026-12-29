@@ -11,7 +11,6 @@ import { continueApi } from "@/lib/progress-api";
 import { artStyle } from "@/lib/title-utils";
 import type { ContinueItem } from "@/lib/types";
 
-/** The profile's unfinished movies and shows. Renders nothing when there is nothing to continue. */
 export function ContinueWatchingRow() {
   const { activeProfile } = useAuth();
   const { push } = useToast();
@@ -21,10 +20,12 @@ export function ContinueWatchingRow() {
   useEffect(() => {
     if (!profileId) return;
     let cancelled = false;
+
     continueApi
       .list(profileId)
       .then((list) => !cancelled && setItems(list))
       .catch(() => !cancelled && setItems([]));
+
     return () => {
       cancelled = true;
     };
@@ -32,9 +33,12 @@ export function ContinueWatchingRow() {
 
   async function remove(item: ContinueItem) {
     if (!profileId) return;
+
     try {
       await continueApi.remove(profileId, item.title.id);
-      setItems((list) => list?.filter((i) => i.title.id !== item.title.id) ?? null);
+      setItems((list) =>
+        list?.filter((i) => i.title.id !== item.title.id) ?? null
+      );
       push(`Removed ${item.title.title} from Continue Watching.`);
     } catch (err) {
       push(err instanceof Error ? err.message : "Could not remove it.", "error");
@@ -80,21 +84,30 @@ function ContinueCard({
     <div className="group relative w-64 shrink-0 snap-start md:w-72">
       <Link
         href={href}
+        prefetch={false}
         className="block overflow-hidden rounded-card bg-raised shadow-card transition duration-300 hover:z-10 hover:scale-105 hover:shadow-pop focus-visible:scale-105"
       >
-        <div
-          className="relative aspect-video"
-          style={{
-            ...artStyle(item.title.slug),
-            ...(artworkUrl
-              ? {
-                  backgroundImage: `url("${artworkUrl}")`,
-                  backgroundSize: "cover",
-                  backgroundPosition: "center",
-                }
-              : {}),
-          }}
-        >
+        <div className="relative aspect-video overflow-hidden">
+          {artworkUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={artworkUrl}
+              alt={item.title.title}
+              loading="lazy"
+              decoding="async"
+              className="size-full object-cover"
+            />
+          ) : (
+            <div
+              className="flex size-full items-end p-3"
+              style={artStyle(item.title.slug)}
+            >
+              <span className="font-display font-semibold">
+                {item.title.title}
+              </span>
+            </div>
+          )}
+
           <span
             className="absolute inset-0 flex items-center justify-center opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100"
             aria-hidden="true"
