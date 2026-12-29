@@ -20,6 +20,7 @@ const watchProgressSchema = new Schema(
 );
 watchProgressSchema.index({ profile: 1, contentKey: 1 }, { unique: true });
 watchProgressSchema.index({ profile: 1, updatedAt: -1 });
+watchProgressSchema.index({ profile: 1, completed: 1, updatedAt: -1 });
 watchProgressSchema.index({ profile: 1, title: 1 });
 watchProgressSchema.index({ user: 1 });
 

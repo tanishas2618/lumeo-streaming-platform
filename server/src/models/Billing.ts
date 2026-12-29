@@ -26,6 +26,8 @@ const paymentSchema = new Schema(
   },
   { timestamps: true },
 );
+paymentSchema.index({ user: 1, createdAt: -1 });
+paymentSchema.index({ status: 1, createdAt: -1 });
 cleanJSON(paymentSchema);
 export const Payment = model("Payment", paymentSchema);
 
