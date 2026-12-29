@@ -43,6 +43,7 @@ describe("Billing", { skip }, () => {
   let server: Server;
   let mongoose: typeof import("mongoose").default;
   let alice: Client;
+  let bob: Client;
   let svc: typeof import("../services/billing.service.js");
   let env: typeof import("../config/env.js").env;
   let n = 0;
@@ -66,6 +67,8 @@ describe("Billing", { skip }, () => {
     server = app.listen(0);
     alice = new Client(`http://127.0.0.1:${(server.address() as { port: number }).port}`);
     await alice.post("/api/auth/register", { name: "Alice Tester", email: "alice@example.com", password: "Passw0rdOk" });
+    bob = new Client(`http://127.0.0.1:${(server.address() as { port: number }).port}`);
+    await bob.post("/api/auth/register", { name: "Bob Tester", email: "bob@example.com", password: "Passw0rdOk" });
   });
   after(async () => {
     server?.close();
@@ -84,6 +87,20 @@ describe("Billing", { skip }, () => {
   it("starts with no plan and lists three plans", async () => {
     assert.equal((await alice.get("/api/billing")).body.status, "none");
     assert.equal((await alice.get("/api/billing/plans")).body.plans.length, 3);
+  });
+  it("prevents another user from verifying Alice payment", async () => {
+    const id = await buy("standard");
+    const paymentId = "pay_" + id;
+    const result = await bob.post("/api/billing/verify", {
+      orderId: id,
+      paymentId,
+      signature: sig("key_secret", id + "|" + paymentId),
+    });
+    assert.equal(result.status, 404);
+    assert.equal((await alice.get("/api/billing")).body.status, "none");
+
+    const { Payment } = await import("../models/Billing.js");
+    await Payment.deleteOne({ razorpayOrderId: id });
   });
   it("rejects a bad payment signature and activates on a good one", async () => {
     const id = await buy("standard");
@@ -136,3 +153,4 @@ describe("Billing", { skip }, () => {
     }
   });
 });
+
