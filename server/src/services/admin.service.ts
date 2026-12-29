@@ -29,10 +29,10 @@ export async function stats() {
   const day = (f: string) => ({ $dateToString: { format: "%Y-%m-%d", date: f } });
   const [users, titles, activeSubs, paid, failed, plays, revenueByDay, popular, plans, logins] = await Promise.all([
     User.countDocuments(), Title.countDocuments(), Subscription.countDocuments({ currentPeriodEnd: { $gt: new Date() } }),
-    Payment.aggregate([{ $match: { status: "paid" } }, { $group: { _id: null, total: { $sum: "$amountPaise" }, n: { $sum: 1 }, last30: { $sum: { $cond: [{ $gte: ["$createdAt", since] }, "$amountPaise", 0] } } } }]),
+    Payment.aggregate([{ $match: { status: "paid", razorpayOrderId: { $not: /^mock_order_/ } } }, { $group: { _id: null, total: { $sum: "$amountPaise" }, n: { $sum: 1 }, last30: { $sum: { $cond: [{ $gte: ["$createdAt", since] }, "$amountPaise", 0] } } } }]),
     Payment.countDocuments({ status: "failed" }),
     WatchProgress.aggregate([{ $match: { updatedAt: { $gte: since } } }, { $group: { _id: day("$updatedAt"), n: { $sum: 1 } } }, { $sort: { _id: 1 } }]),
-    Payment.aggregate([{ $match: { status: "paid", createdAt: { $gte: since } } }, { $group: { _id: day("$createdAt"), paise: { $sum: "$amountPaise" } } }, { $sort: { _id: 1 } }]),
+    Payment.aggregate([{ $match: { status: "paid", razorpayOrderId: { $not: /^mock_order_/ }, createdAt: { $gte: since } } }, { $group: { _id: day("$createdAt"), paise: { $sum: "$amountPaise" } } }, { $sort: { _id: 1 } }]),
     WatchProgress.aggregate([{ $group: { _id: { t: "$title", p: "$profile" } } }, { $group: { _id: "$_id.t", viewers: { $sum: 1 } } }, { $sort: { viewers: -1 } }, { $limit: 5 }, { $lookup: { from: "titles", localField: "_id", foreignField: "_id", as: "t" } }, { $project: { viewers: 1, title: { $arrayElemAt: ["$t.title", 0] } } }]),
     Subscription.aggregate([{ $match: { currentPeriodEnd: { $gt: new Date() } } }, { $group: { _id: "$plan", n: { $sum: 1 } } }]),
     LoginEvent.aggregate([{ $match: { createdAt: { $gte: since } } }, { $group: { _id: { ok: "$success", day: day("$createdAt") }, n: { $sum: 1 } } }, { $sort: { "_id.day": 1 } }]),
