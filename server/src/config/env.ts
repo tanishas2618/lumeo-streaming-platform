@@ -30,15 +30,33 @@ const schema = z.object({
   TRUST_PROXY: z.coerce.number().int().min(0).default(0),
   GROQ_API_KEY: z.string().optional(),
   GROQ_MODEL: z.string().default("llama-3.3-70b-versatile"),
-  RAZORPAY_KEY_ID: z.string().optional(),
-  RAZORPAY_KEY_SECRET: z.string().optional(),
+  RAZORPAY_KEY_ID: z.string().min(1).optional(),
+  RAZORPAY_KEY_SECRET: z.string().min(1).optional(),
   RAZORPAY_WEBHOOK_SECRET: z.string().optional(),
   MOCK_PAYMENTS: z.enum(["true", "false"]).default("false").transform((v) => v === "true"),
   // When "true", watching needs an active plan and respects its device limit.
   ENFORCE_SUBSCRIPTION: z.enum(["true", "false"]).default("false").transform((v) => v === "true"),
-  EMAIL_FROM: z.string().optional(),
-});
+    EMAIL_FROM: z.string().optional(),
+}).superRefine((value, ctx) => {
+  const hasKeyId = Boolean(value.RAZORPAY_KEY_ID);
+  const hasSecret = Boolean(value.RAZORPAY_KEY_SECRET);
 
+  if (hasKeyId !== hasSecret) {
+    ctx.addIssue({
+      code: "custom",
+      message: "Both Razorpay Test API keys must be provided together",
+      path: ["RAZORPAY_KEY_SECRET"],
+    });
+  }
+
+  if (hasKeyId && !value.RAZORPAY_KEY_ID!.startsWith("rzp_test_")) {
+    ctx.addIssue({
+      code: "custom",
+      message: "Only Razorpay Test Mode keys are allowed. Live keys are blocked.",
+      path: ["RAZORPAY_KEY_ID"],
+    });
+  }
+});
 const parsed = schema.safeParse(process.env);
 
 if (!parsed.success) {
