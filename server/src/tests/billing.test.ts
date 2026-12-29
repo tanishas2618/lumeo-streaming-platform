@@ -134,6 +134,42 @@ describe("Billing", { skip }, () => {
     assert.equal((await (await hook("payment.captured", id, "evt_1")).json()).duplicate, true);
     assert.equal((await alice.get("/api/billing")).body.plan, "basic");
   });
+  it("handles simultaneous duplicate webhook deliveries safely", async () => {
+    const id = await buy("standard");
+    const results = await Promise.all([
+      hook("payment.captured", id, "evt_concurrent"),
+      hook("payment.captured", id, "evt_concurrent"),
+    ]);
+
+    const statuses = results.map((r) => r.status);
+    assert.ok(statuses.every((status) => status === 200), JSON.stringify(statuses));
+
+    const bodies = await Promise.all(results.map((r) => r.json()));
+    assert.equal(bodies.filter((body) => body.duplicate === false).length, 1);
+    assert.equal(bodies.filter((body) => body.duplicate === true).length, 1);
+
+    const { Payment, Subscription } = await import("../models/Billing.js");
+    assert.equal((await Payment.findOne({ razorpayOrderId: id }))!.status, "paid");
+    assert.equal((await Subscription.findOne({ user: (await Payment.findOne({ razorpayOrderId: id }))!.user }))!.plan, "standard");
+  });
+
+  it("rejects malformed webhook JSON without recording an event", async () => {
+    const raw = "{invalid-json";
+    const response = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/api/billing/webhook`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-razorpay-event-id": "evt_malformed",
+        "x-razorpay-signature": sig("hook_secret", raw),
+      },
+      body: raw,
+    });
+
+    assert.equal(response.status, 400);
+    const { WebhookEvent } = await import("../models/Billing.js");
+    assert.equal(await WebhookEvent.exists({ eventId: "evt_malformed" }), null);
+  });
+
   it("marks failed payments", async () => {
     const id = await buy("standard");
     await hook("payment.failed", id, "evt_2");

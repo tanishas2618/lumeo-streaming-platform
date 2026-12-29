@@ -1,3 +1,4 @@
+import mongoose from "mongoose";
 import crypto from "node:crypto";
 import { env } from "../config/env";
 import { Payment, Subscription, WebhookEvent } from "../models/Billing";
@@ -60,13 +61,65 @@ export async function createCheckout(userId: string, plan: PlanId) {
 
 /** Marks the payment paid and starts the subscription. Safe to call twice: only the first call acts. */
 async function applyPaid(orderId: string, paymentId: string) {
-  const payment = await Payment.findOneAndUpdate({ razorpayOrderId: orderId, status: { $ne: "paid" } }, { status: "paid", razorpayPaymentId: paymentId }, { returnDocument: "after" });
-  if (!payment) return false;
-  const end = new Date(Date.now() + PERIOD_DAYS * 86_400_000);
-  await Subscription.findOneAndUpdate({ user: payment.user }, { plan: payment.plan, currentPeriodEnd: end, cancelAtPeriodEnd: false, $unset: { pendingPlan: 1 } }, { upsert: true });
-  const user = await User.findById(payment.user);
-  if (user) await sendMail({ to: user.email, subject: "Your Lumeo payment was received", text: `Hi ${user.name},\n\nWe received ₹${payment.amountPaise / 100} for the ${PLANS[payment.plan as PlanId].name} plan. It is active until ${end.toDateString()}.\n\nThe Lumeo team` });
-  return true;
+  const session = await mongoose.startSession();
+  let result: {
+    payment: any;
+    end: Date;
+    user: any;
+  } | null = null;
+
+  try {
+    await session.withTransaction(async () => {
+      const payment = await Payment.findOneAndUpdate(
+        { razorpayOrderId: orderId, status: { $ne: "paid" } },
+        { status: "paid", razorpayPaymentId: paymentId },
+        { returnDocument: "after", session },
+      );
+
+      if (!payment) {
+        result = null;
+        return;
+      }
+
+      const end = new Date(Date.now() + PERIOD_DAYS * 86_400_000);
+
+      await Subscription.findOneAndUpdate(
+        { user: payment.user },
+        {
+          plan: payment.plan,
+          currentPeriodEnd: end,
+          cancelAtPeriodEnd: false,
+          $unset: { pendingPlan: 1 },
+        },
+        { upsert: true, session },
+      );
+
+      const user = await User.findById(payment.user).session(session);
+      result = { payment, end, user };
+    });
+  } finally {
+    await session.endSession();
+  }
+
+  const completed = result as {
+    payment: any;
+    end: Date;
+    user: any;
+  } | null;
+
+  if (completed?.user) {
+    await sendMail({
+      to: completed.user.email,
+      subject: "Your Lumeo payment was received",
+      text: `Hi ${completed.user.name},
+
+We received \u20B9${completed.payment.amountPaise / 100} for the ${PLANS[completed.payment.plan as PlanId].name} plan. It is active until ${completed.end.toDateString()}.
+
+The Lumeo team`,
+    });
+  }
+
+  return Boolean(completed);
 }
 
 export async function completeMockPayment(
@@ -106,20 +159,100 @@ export async function handleWebhook(raw: Buffer, signature: string | undefined, 
   if (!env.RAZORPAY_WEBHOOK_SECRET) throw new AppError(503, "Webhook is not configured");
   if (!signature || !safeEqual(hmac(env.RAZORPAY_WEBHOOK_SECRET, raw), signature)) throw new AppError(400, "Invalid signature");
   if (!eventId) throw new AppError(400, "Missing event id");
+
+  let event: { event: string; payload?: { payment?: { entity?: { id: string; order_id: string } } } };
   try {
-    await WebhookEvent.create({ eventId });
-  } catch (err) {
-    if ((err as { code?: number }).code === 11000) return { duplicate: true };
-    throw err;
+    event = JSON.parse(raw.toString("utf8"));
+  } catch {
+    throw new AppError(400, "Invalid webhook JSON");
   }
-  const event = JSON.parse(raw.toString("utf8")) as { event: string; payload?: { payment?: { entity?: { id: string; order_id: string } } } };
+
   const p = event.payload?.payment?.entity;
-  if (p && event.event === "payment.captured") await applyPaid(p.order_id, p.id);
-  if (p && event.event === "payment.failed") {
-    const failed = await Payment.findOneAndUpdate({ razorpayOrderId: p.order_id, status: "created" }, { status: "failed", razorpayPaymentId: p.id });
-    const user = failed && (await User.findById(failed.user));
-    if (user) await sendMail({ to: user.email, subject: "Your Lumeo payment failed", text: `Hi ${user.name},\n\nYour payment did not go through and you were not charged. You can try again from the Billing page.\n\nThe Lumeo team` });
+  const session = await mongoose.startSession();
+  let paidResult: { payment: any; end: Date; user: any } | null = null;
+  let failedUser: { email: string; name: string } | null = null;
+
+  try {
+    await session.withTransaction(async () => {
+      paidResult = null;
+      failedUser = null;
+
+      await WebhookEvent.create([{ eventId }], { session });
+
+      if (p && event.event === "payment.captured") {
+        const payment = await Payment.findOneAndUpdate(
+          { razorpayOrderId: p.order_id, status: { $ne: "paid" } },
+          { status: "paid", razorpayPaymentId: p.id },
+          { returnDocument: "after", session },
+        );
+
+        if (payment) {
+          const end = new Date(Date.now() + PERIOD_DAYS * 86_400_000);
+          await Subscription.findOneAndUpdate(
+            { user: payment.user },
+            {
+              plan: payment.plan,
+              currentPeriodEnd: end,
+              cancelAtPeriodEnd: false,
+              $unset: { pendingPlan: 1 },
+            },
+            { upsert: true, session },
+          );
+
+          const user = await User.findById(payment.user).session(session);
+          paidResult = { payment, end, user };
+        }
+      }
+
+      if (p && event.event === "payment.failed") {
+        const failed = await Payment.findOneAndUpdate(
+          { razorpayOrderId: p.order_id, status: "created" },
+          { status: "failed", razorpayPaymentId: p.id },
+          { session },
+        );
+
+        if (failed) {
+          const user = await User.findById(failed.user).session(session);
+          if (user) failedUser = { email: user.email, name: user.name };
+        }
+      }
+    });
+  } catch (err) {
+    if ((err as { code?: number }).code === 11000) {
+      return { duplicate: true };
+    }
+    throw err;
+  } finally {
+    await session.endSession();
   }
+
+  const completedPaid = paidResult as { payment: any; end: Date; user: any } | null;
+  const completedFailed = failedUser as { email: string; name: string } | null;
+
+  if (completedPaid?.user) {
+    await sendMail({
+      to: completedPaid.user.email,
+      subject: "Your Lumeo payment was received",
+      text: `Hi ${completedPaid.user.name},
+
+We received \u20B9${completedPaid.payment.amountPaise / 100} for the ${PLANS[completedPaid.payment.plan as PlanId].name} plan. It is active until ${completedPaid.end.toDateString()}.
+
+The Lumeo team`,
+    });
+  }
+
+  if (completedFailed) {
+    await sendMail({
+      to: completedFailed.email,
+      subject: "Your Lumeo payment failed",
+      text: `Hi ${completedFailed.name},
+
+Your payment did not go through and you were not charged. You can try again from the Billing page.
+
+The Lumeo team`,
+    });
+  }
+
   return { duplicate: false };
 }
 
