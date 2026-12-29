@@ -15,7 +15,12 @@ export class ApiError extends Error {
 
 async function send(path: string, init: RequestInit): Promise<Response> {
   try {
-    return await fetch(`${API_URL}${path}`, {
+    const baseUrl =
+      typeof window === "undefined"
+        ? (process.env.BACKEND_URL ?? API_URL)
+        : API_URL;
+
+    return await fetch(`${baseUrl}${path}`, {
       ...init,
       credentials: "include",
       headers: { "Content-Type": "application/json", ...init.headers },
