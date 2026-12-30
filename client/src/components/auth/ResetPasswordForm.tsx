@@ -1,6 +1,5 @@
-﻿"use client";
+"use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Button } from "@/components/ui/Button";
@@ -47,9 +46,6 @@ export function ResetPasswordForm({ token }: { token: string }) {
       <Button type="submit" loading={loading} disabled={!token} className="w-full" size="lg">
         Reset password
       </Button>
-      <p className="text-center text-sm">
-        <Link href="/login" className="text-ink underline underline-offset-4">Back to sign in</Link>
-      </p>
     </form>
   );
 }
