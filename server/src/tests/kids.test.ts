@@ -80,7 +80,30 @@ describe("Kids restrictions", { skip }, () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
-  const status = async (p: string) => (await alice.raw(p, { Range: "bytes=0-9" })).status;
+  const status = async (p: string) => {
+    const url = new URL(p, "http://localhost");
+    const profileId = url.searchParams.get("profile");
+
+    if (!profileId) {
+      return (await alice.raw(p, { Range: "bytes=0-9" })).status;
+    }
+
+    const started = await alice.post("/api/stream/playback/start", {
+      profileId, kind: "movie", contentId: url.pathname.split("/").pop(),
+    });
+
+    if (started.status !== 201) return started.status;
+
+    const { leaseId, token } = started.body;
+    url.searchParams.set("lease", leaseId);
+    url.searchParams.set("token", token);
+
+    try {
+      return (await alice.raw(url.pathname + url.search, { Range: "bytes=0-9" })).status;
+    } finally {
+      await alice.post("/api/stream/playback/release", { leaseId, token });
+    }
+  };
 
   it("blocks mature streams for Kids profiles", async () => {
     assert.equal(await status(`/api/stream/movies/adult-movie?profile=${kids}`), 403);
@@ -91,7 +114,7 @@ describe("Kids restrictions", { skip }, () => {
   });
   it("treats a missing profile like a Kids profile", async () => {
     assert.equal(await status("/api/stream/movies/adult-movie"), 403);
-    assert.equal(await status("/api/stream/movies/kid-movie"), 206);
+    assert.equal(await status("/api/stream/movies/kid-movie"), 400);
   });
   it("rejects another account's profile", async () => {
     assert.equal(await status(`/api/stream/movies/kid-movie?profile=${bobProfile}`), 404);

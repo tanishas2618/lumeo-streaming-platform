@@ -36,3 +36,41 @@ export function sendSignedOutEverywhere(user: To) {
     text: `Hi ${user.name},\n\nAll devices were signed out of your Lumeo account.${footer}`,
   });
 }
+
+export function sendEmailVerification(user: To, token: string) {
+  const link = `${process.env.CLIENT_URL || "http://localhost:3000"}/verify-email?token=${encodeURIComponent(token)}`;
+
+  return sendMail({
+    to: user.email,
+    subject: "Verify your Lumeo email",
+    text: `Hi ${user.name},
+
+Please verify your email address by opening this link:
+
+${link}
+
+This link expires in 24 hours. If you did not create a Lumeo account, you can ignore this email.
+
+The Lumeo team`,
+  });
+}
+
+export function sendPasswordReset(user: To, token: string) {
+  const link = `${process.env.CLIENT_URL || "http://localhost:3000"}/reset-password?token=${encodeURIComponent(token)}`;
+
+  return sendMail({
+    to: user.email,
+    subject: "Reset your Lumeo password",
+    text: `Hi ${user.name},
+
+A password reset was requested for your Lumeo account.
+
+To choose a new password, open this link:
+
+${link}
+
+This link expires in 30 minutes and can only be used once. If you did not request this, ignore this email. Your current password will remain unchanged.
+
+The Lumeo team`,
+  });
+}

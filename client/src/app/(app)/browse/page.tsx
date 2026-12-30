@@ -2,11 +2,12 @@ import { cookies } from "next/headers";
 import { Suspense } from "react";
 import { RecommendedRow } from "@/components/browse/RecommendedRow";
 import { ContinueWatchingRow } from "@/components/browse/ContinueWatchingRow";
+import { MyListRow } from "@/components/browse/MyListRow";
 import { Hero, HeroSkeleton } from "@/components/browse/Hero";
 import { RowsSkeleton, TitleRow } from "@/components/browse/TitleRow";
 import { titlesApi } from "@/lib/titles-api";
 
-export const metadata = { title: "Browse · Lumeo" };
+export const metadata = { title: "Browse Â· Lumeo" };
 
 export default function BrowsePage() {
   return (
@@ -16,6 +17,7 @@ export default function BrowsePage() {
       </Suspense>
       <div className="relative z-10 -mt-10 space-y-4">
         <ContinueWatchingRow />
+        <MyListRow />
         <RecommendedRow />
         <Suspense fallback={<RowsSkeleton />}>
           <Rows />

@@ -51,6 +51,7 @@ describe("Billing", { skip }, () => {
 
   before(async () => {
     process.env.NODE_ENV = "test";
+    process.env.BILLING_PURCHASES_ENABLED = "true";
     process.env.MONGODB_URI = testUri!;
     process.env.RAZORPAY_KEY_ID = "rzp_test_x";
     process.env.RAZORPAY_KEY_SECRET = "key_secret";
@@ -87,6 +88,20 @@ describe("Billing", { skip }, () => {
   it("starts with no plan and lists three plans", async () => {
     assert.equal((await alice.get("/api/billing")).body.status, "none");
     assert.equal((await alice.get("/api/billing/plans")).body.plans.length, 3);
+  });
+  it("blocks checkout when new purchases are disabled", async () => {
+    env.BILLING_PURCHASES_ENABLED = false;
+
+    try {
+      const result = await alice.post("/api/billing/checkout", {
+        plan: "standard",
+      });
+
+      assert.equal(result.status, 403);
+      assert.match(result.body.message, /purchases are currently unavailable/i);
+    } finally {
+      env.BILLING_PURCHASES_ENABLED = true;
+    }
   });
   it("prevents another user from verifying Alice payment", async () => {
     const id = await buy("standard");

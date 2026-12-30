@@ -45,3 +45,28 @@ export const changePassword: RequestHandler = async (req, res) => {
   await authService.changePassword(req.auth!.userId, req.auth!.sessionId, req.body);
   res.status(204).end();
 };
+
+export const forgotPassword: RequestHandler = async (req, res) => {
+  await authService.requestPasswordReset(req.body.email);
+  res.json({
+    message: "If an account exists with that email, a password reset link has been sent.",
+  });
+};
+
+export const resetPassword: RequestHandler = async (req, res) => {
+  await authService.resetPassword(req.body.token, req.body.newPassword);
+  clearAuthCookies(res);
+  res.json({ message: "Password reset successfully. Please sign in again." });
+};
+
+export const verifyEmail: RequestHandler = async (req, res) => {
+  await authService.verifyEmail(req.body.token);
+  res.json({ message: "Email verified successfully." });
+};
+
+export const resendVerification: RequestHandler = async (req, res) => {
+  await authService.resendVerification(req.body.email);
+  res.json({
+    message: "If verification is needed, a new verification link has been sent.",
+  });
+};

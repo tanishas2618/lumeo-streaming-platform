@@ -4,6 +4,7 @@ import { Feedback, type FEEDBACK_TYPES } from "../models/Feedback";
 import { Profile } from "../models/Profile";
 import { Title } from "../models/Title";
 import { WatchProgress } from "../models/WatchProgress";
+import { Watchlist } from "../models/Watchlist";
 import { AppError } from "../utils/AppError";
 import { KIDS_MATURITY } from "../utils/kids";
 
@@ -41,9 +42,10 @@ const bump = (m: Map<string, number>, keys: string[], w: number) => keys.forEach
 const lang = (t: { language?: string | null }) => t.language ?? "English";
 
 async function rankIds(userId: string, profile: { id: string; isKids: boolean }) {
-  const [progress, feedback] = await Promise.all([
+  const [progress, feedback, watchlist] = await Promise.all([
     WatchProgress.find({ profile: profile.id }, "title completed").lean(),
     Feedback.find({ profile: profile.id }).lean(),
+    Watchlist.find({ profile: profile.id }, "title").lean(),
   ]);
   const watched = new Map<string, number>();
   progress.forEach((p) => watched.set(String(p.title), Math.max(watched.get(String(p.title)) ?? 0, p.completed ? 1.5 : 1)));
@@ -51,7 +53,16 @@ async function rankIds(userId: string, profile: { id: string; isKids: boolean })
     if (f.type === "more_like_this") watched.set(String(f.title), 3);
     if (f.type === "already_watched") watched.set(String(f.title), Math.max(watched.get(String(f.title)) ?? 0, 1.5));
   });
-  const hidden = new Set(feedback.filter((f) => f.type !== "more_like_this").map((f) => String(f.title)));
+
+  const watchlistedIds = new Set(watchlist.map((entry) => String(entry.title)));
+  for (const id of watchlistedIds) {
+    watched.set(id, Math.max(watched.get(id) ?? 0, 2));
+  }
+
+  const hidden = new Set([
+    ...feedback.map((f) => String(f.title)),
+    ...watchlistedIds,
+  ]);
   progress.filter((p) => p.completed).forEach((p) => hidden.add(String(p.title)));
   const disliked = new Set(feedback.filter((f) => f.type === "not_interested").map((f) => String(f.title)));
 
@@ -82,8 +93,19 @@ async function rankIds(userId: string, profile: { id: string; isKids: boolean })
   const top = scored.slice(0, 30);
   if (top.length > 1) {
     try {
-      const likes = known.filter((t) => (watched.get(String(t._id)) ?? 0) > 0).slice(0, 15).map((t) => `${t.genres.join("/")}`);
-      const taste = `Watched or liked (genres): ${likes.join("; ") || "nothing yet"}.${profile.isKids ? " This is a children's profile." : ""}`;
+      const topPreferences = (weights: Map<string, number>) =>
+        [...weights.entries()]
+          .filter(([, weight]) => weight > 0)
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 8)
+          .map(([value]) => value);
+
+      const taste = [
+        `Preferred genres: ${topPreferences(genreW).join(", ") || "unknown"}`,
+        `Preferred cast: ${topPreferences(castW).join(", ") || "unknown"}`,
+        `Preferred languages: ${topPreferences(langW).join(", ") || "unknown"}`,
+        profile.isKids ? "This is a children's profile." : "",
+      ].filter(Boolean).join(". ");
       const ranked = await groq.rank(taste, top.map((r) => ({ id: String(r.t._id), title: r.t.title, genres: r.t.genres, cast: r.t.cast.slice(0, 3), language: lang(r.t) })));
       const valid = ranked.filter((id) => top.some((r) => String(r.t._id) === id));
       aiRank = new Map([...new Set(valid)].map((id, i, all) => [id, 1 - i / all.length]));

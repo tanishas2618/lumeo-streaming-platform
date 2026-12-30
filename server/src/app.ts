@@ -17,6 +17,7 @@ import recommendationRoutes from "./routes/recommendation.routes";
 import adminRoutes from "./routes/admin.routes";
 import { imageDir } from "./services/upload";
 import titleRoutes from "./routes/title.routes";
+import watchlistRoutes from "./routes/watchlist.routes";
 
 const app = express();
 if (env.TRUST_PROXY > 0) app.set("trust proxy", env.TRUST_PROXY);
@@ -51,6 +52,7 @@ app.use("/api/titles", titleRoutes);
 app.use("/api/stream", streamRoutes);
 app.use("/api/progress", progressRouter);
 app.use("/api/continue-watching", continueRouter);
+app.use("/api/watchlist", watchlistRoutes);
 
 app.use(notFoundHandler);
 app.use(errorHandler);

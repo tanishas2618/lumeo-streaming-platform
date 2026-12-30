@@ -79,6 +79,13 @@ describe("Account security", { skip }, () => {
 
   const mailsTo = (email: string, subject?: RegExp) => outbox.filter((m) => m.to === email && (!subject || subject.test(m.subject)));
 
+  const extractToken = (mail: { text: string }) => {
+    const match = mail.text.match(/[?&]token=([^\s]+)/);
+    assert.ok(match, "Expected an email containing a token link");
+    return decodeURIComponent(match[1]);
+  };
+
+
   describe("emails and suspicious sign-in detection", () => {
     it("sends a welcome email on registration and does not flag the first sign-in", async () => {
       const r = await mk().post("/api/auth/register", creds);
@@ -233,4 +240,130 @@ describe("Account security", { skip }, () => {
       assert.equal((await login(mk(), newPassword)).status, 200);
     });
   });
+
+  describe("password reset", () => {
+    const email = "reset-security@example.com";
+    const password = "Original123";
+    const replacement = "Replacement456";
+
+    it("sends a reset link without revealing whether an account exists", async () => {
+      await mk().post("/api/auth/register", { name: "Reset User", email, password });
+
+      const known = await mk().post("/api/auth/forgot-password", { email });
+      const unknown = await mk().post("/api/auth/forgot-password", {
+        email: "unknown-security@example.com",
+      });
+
+      assert.equal(known.status, 200);
+      assert.equal(unknown.status, 200);
+      assert.deepEqual(known.body, unknown.body);
+      assert.equal(mailsTo(email, /reset your lumeo password/i).length, 1);
+    });
+
+    it("stores only a token hash, resets once and revokes all sessions", async () => {
+      const laptop = mk();
+      await laptop.post("/api/auth/register", { name: "Reset User", email, password });
+
+      const phone = mk(SAFARI_IPHONE);
+      assert.equal((await phone.post("/api/auth/login", { email, password })).status, 200);
+
+      await mk().post("/api/auth/forgot-password", { email });
+      const mail = mailsTo(email, /reset your lumeo password/i).at(-1)!;
+      const token = extractToken(mail);
+
+      const stored = await mongoose.connection.db!.collection("users").findOne({ email });
+      assert.ok(stored?.passwordResetTokenHash);
+      assert.notEqual(stored.passwordResetTokenHash, token);
+
+      const resetResult = await mk().post("/api/auth/reset-password", { token, newPassword: replacement });
+      assert.equal(resetResult.status, 200);
+
+      assert.equal((await laptop.get("/api/auth/me")).status, 401);
+      assert.equal((await phone.get("/api/auth/me")).status, 401);
+
+      assert.equal((await mk().post("/api/auth/reset-password", {
+        token, newPassword: "AnotherPassword789",
+      })).status, 400);
+
+      assert.equal((await mk().post("/api/auth/login", {
+        email, password: replacement,
+      })).status, 200);
+    });
+
+    it("rejects an expired reset token", async () => {
+      const email = "expired-reset@example.com";
+      await mk().post("/api/auth/register", {
+        name: "Expired Reset", email, password,
+      });
+      await mk().post("/api/auth/forgot-password", { email });
+
+      const token = extractToken(mailsTo(email, /reset your lumeo password/i).at(-1)!);
+      await mongoose.connection.db!.collection("users").updateOne(
+        { email },
+        { $set: { passwordResetExpiresAt: new Date(Date.now() - 1000) } },
+      );
+
+      assert.equal((await mk().post("/api/auth/reset-password", {
+        token, newPassword: replacement,
+      })).status, 400);
+    });
+  });
+
+  describe("email verification", () => {
+    it("verifies an email and rejects token reuse", async () => {
+      const email = "verify-security@example.com";
+      await mk().post("/api/auth/register", {
+        name: "Verify User", email, password: "VerifyPass123",
+      });
+
+      const token = extractToken(mailsTo(email, /verify your lumeo email/i)[0]);
+      const stored = await mongoose.connection.db!.collection("users").findOne({ email });
+      assert.equal(stored?.emailVerified, false);
+      assert.ok(stored?.emailVerificationTokenHash);
+      assert.notEqual(stored.emailVerificationTokenHash, token);
+
+      const verifyResult = await mk().post("/api/auth/verify-email", { token });
+      assert.equal(verifyResult.status, 200);
+      const verified = await mongoose.connection.db!.collection("users").findOne({ email });
+      assert.equal(verified?.emailVerified, true);
+      assert.equal((await mk().post("/api/auth/verify-email", { token })).status, 400);
+    });
+
+    it("rejects an expired verification token", async () => {
+      const email = "expired-verify@example.com";
+      await mk().post("/api/auth/register", {
+        name: "Expired Verify", email, password: "VerifyPass123",
+      });
+
+      const token = extractToken(mailsTo(email, /verify your lumeo email/i)[0]);
+      await mongoose.connection.db!.collection("users").updateOne(
+        { email },
+        { $set: { emailVerificationExpiresAt: new Date(Date.now() - 1000) } },
+      );
+
+      assert.equal((await mk().post("/api/auth/verify-email", { token })).status, 400);
+    });
+
+    it("resends verification, invalidates the old link and ignores verified accounts", async () => {
+      const email = "resend-verify@example.com";
+      await mk().post("/api/auth/register", {
+        name: "Resend Verify", email, password: "VerifyPass123",
+      });
+
+      const oldToken = extractToken(mailsTo(email, /verify your lumeo email/i)[0]);
+      assert.equal((await mk().post("/api/auth/resend-verification", { email })).status, 200);
+
+      const mails = mailsTo(email, /verify your lumeo email/i);
+      assert.equal(mails.length, 2);
+      const newToken = extractToken(mails[1]);
+      assert.notEqual(oldToken, newToken);
+
+      assert.equal((await mk().post("/api/auth/verify-email", { token: oldToken })).status, 400);
+      assert.equal((await mk().post("/api/auth/verify-email", { token: newToken })).status, 200);
+
+      await mk().post("/api/auth/resend-verification", { email });
+      assert.equal(mailsTo(email, /verify your lumeo email/i).length, 2);
+    });
+  });
+
 });

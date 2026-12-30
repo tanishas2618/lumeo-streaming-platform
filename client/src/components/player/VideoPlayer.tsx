@@ -16,7 +16,7 @@ type VideoPlayerProps = {
   /** Second to start from (0 = beginning). */
   startAt: number;
   /** Called every ~10s while playing, and on pause, seek, end and when the page is hidden. */
-  onSave: (state: { position: number; duration: number }) => void;
+  onSave: (state: { position: number; duration: number }) => void | Promise<void>;
   onBack: () => void;
   /** Renews the sign-in session. Called when the stream request fails, e.g. after the session expired. */
   onRecover: () => Promise<void>;
@@ -52,6 +52,7 @@ export function VideoPlayer({ src, title, subtitle, startAt, onSave, onBack, onR
   const lastDuration = useRef(0);
   const lastSavedPos = useRef(-1);
   const lastSaveAt = useRef(0);
+  const saveInFlight = useRef(false);
   const autoRetries = useRef(0);
   const recovering = useRef(false);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -62,11 +63,25 @@ export function VideoPlayer({ src, title, subtitle, startAt, onSave, onBack, onR
 
   // ---- saving progress ----
   const save = useCallback(() => {
-    if (lastDuration.current <= 0) return;
-    if (Math.abs(lastTime.current - lastSavedPos.current) < 0.5) return; // nothing new to report
-    lastSavedPos.current = lastTime.current;
+    if (lastDuration.current <= 0 || saveInFlight.current) return;
+    if (Math.abs(lastTime.current - lastSavedPos.current) < 0.5) return;
+
+    const position = lastTime.current;
+    const savedDuration = lastDuration.current;
+
+    saveInFlight.current = true;
     lastSaveAt.current = Date.now();
-    onSaveRef.current({ position: lastTime.current, duration: lastDuration.current });
+
+    void Promise.resolve(onSaveRef.current({ position, duration: savedDuration }))
+      .then(() => {
+        lastSavedPos.current = position;
+      })
+      .catch(() => {
+        // Leave the position unsaved so a later save event can retry it.
+      })
+      .finally(() => {
+        saveInFlight.current = false;
+      });
   }, []);
 
   useEffect(() => {

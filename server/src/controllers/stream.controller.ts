@@ -8,6 +8,7 @@ import { AppError } from "../utils/AppError";
 import { assertCanStream } from "../services/billing.service";
 import { assertCanWatch } from "../utils/kids";
 import { parseRange } from "../utils/range";
+import { startPlayback as createPlayback, heartbeatPlayback as renewPlayback, releasePlayback as endPlayback, validatePlayback } from "../services/playback.service";
 
 async function sendLocalVideo(req: Request, res: Response, file: Extract<video.VideoFile, { storage: "local" }>): Promise<void> {
   const info = await stat(file.path).catch(() => null);
@@ -111,16 +112,105 @@ async function sendVideo(req: Request, res: Response, file: video.VideoFile): Pr
   await sendR2Video(req, res, file);
 }
 
+function queryString(req: Request, key: string): string {
+  const value = req.query[key];
+  if (typeof value !== "string" || !value) {
+    throw new AppError(400, `Missing ${key}`);
+  }
+  return value;
+}
+
+function bodyString(req: Request, key: string): string {
+  const value = req.body?.[key];
+  if (typeof value !== "string" || !value) {
+    throw new AppError(400, `Invalid ${key}`);
+  }
+  return value;
+}
+
+async function checkPlayback(req: Request, kind: "movie" | "episode", contentId: string) {
+  await validatePlayback({
+    userId: req.auth!.userId,
+    sessionId: req.auth!.sessionId,
+    role: req.auth!.role,
+    profileId: queryString(req, "profile"),
+    kind,
+    contentId,
+    leaseId: queryString(req, "lease"),
+    token: queryString(req, "token"),
+  });
+}
+
+export const startPlayback: RequestHandler = async (req, res) => {
+  const profileId = bodyString(req, "profileId");
+  const kind = bodyString(req, "kind");
+  const contentId = bodyString(req, "contentId");
+
+  if (kind !== "movie" && kind !== "episode") {
+    throw new AppError(400, "Invalid playback type");
+  }
+
+  const file = kind === "movie"
+    ? await video.resolveMovie(contentId)
+    : await video.resolveEpisode(contentId);
+
+  await assertCanWatch(req.auth!.userId, profileId, file.maturity);
+
+  const result = await createPlayback({
+    userId: req.auth!.userId,
+    sessionId: req.auth!.sessionId,
+    role: req.auth!.role,
+    profileId,
+    kind,
+    contentId,
+  });
+
+  res.status(201).json(result);
+};
+
+export const heartbeatPlayback: RequestHandler = async (req, res) => {
+  const result = await renewPlayback({
+    userId: req.auth!.userId,
+    sessionId: req.auth!.sessionId,
+    role: req.auth!.role,
+    leaseId: bodyString(req, "leaseId"),
+    token: bodyString(req, "token"),
+  });
+
+  res.json(result);
+};
+
+export const releasePlayback: RequestHandler = async (req, res) => {
+  const result = await endPlayback({
+    userId: req.auth!.userId,
+    sessionId: req.auth!.sessionId,
+    leaseId: bodyString(req, "leaseId"),
+    token: bodyString(req, "token"),
+  });
+
+  res.json(result);
+};
+
 export const streamMovie: RequestHandler = async (req, res) => {
-  const file = await video.resolveMovie(String(req.params.slug));
+  const slug = String(req.params.slug);
+  const file = await video.resolveMovie(slug);
+
   await assertCanWatch(req.auth!.userId, req.query.profile, file.maturity);
   await assertCanStream(req.auth!.userId, req.auth!.role);
+  await checkPlayback(req, "movie", slug);
+
+  res.setHeader("Cache-Control", "private, no-store");
   await sendVideo(req, res, file);
 };
 
 export const streamEpisode: RequestHandler = async (req, res) => {
-  const file = await video.resolveEpisode(String(req.params.episodeId));
+  const episodeId = String(req.params.episodeId);
+  const file = await video.resolveEpisode(episodeId);
+
   await assertCanWatch(req.auth!.userId, req.query.profile, file.maturity);
   await assertCanStream(req.auth!.userId, req.auth!.role);
+  await checkPlayback(req, "episode", episodeId);
+
+  res.setHeader("Cache-Control", "private, no-store");
   await sendVideo(req, res, file);
 };

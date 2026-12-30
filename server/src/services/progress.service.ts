@@ -5,6 +5,7 @@ import { Title } from "../models/Title";
 import { WatchProgress } from "../models/WatchProgress";
 import { assertCanWatch, kidsSafe } from "../utils/kids";
 import { AppError } from "../utils/AppError";
+import { clearRecommendationCache } from "./recommendation.service";
 
 type Kind = "movie" | "episode";
 
@@ -65,6 +66,7 @@ export async function saveProgress(
       },
       { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
     );
+    clearRecommendationCache(input.profileId);
     return { saved: true, completed };
   } catch (err) {
     // The row exists but is newer than this request, so the upsert collided with the unique index.

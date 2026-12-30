@@ -79,6 +79,43 @@ describe("Streaming and playback progress", { skip }, () => {
   const save = (c: Client, o: Record<string, unknown>) => c.post("/api/progress", { clientTs: Date.now(), ...o });
   const movieSave = (c: Client, profileId: string, positionSec: number, extra: Record<string, unknown> = {}) =>
     save(c, { profileId, kind: "movie", contentId: "stream-movie", positionSec, durationSec: 1000, ...extra });
+  const streamRaw = async (
+    c: Client,
+    p: string,
+    headers: Record<string, string> = {},
+    method = "GET",
+    signal?: AbortSignal,
+    profileId = aliceMain,
+  ) => {
+    const movie = p.match(/^\/api\/stream\/movies\/([^?]+)/);
+    const episode = p.match(/^\/api\/stream\/episodes\/([^?]+)/);
+
+    if (!movie && !episode) return c.raw(p, headers, method, signal);
+
+    const kind = movie ? "movie" : "episode";
+    const contentId = decodeURIComponent((movie ?? episode)![1]);
+
+    const started = await c.post("/api/stream/playback/start", {
+      profileId,
+      kind,
+      contentId,
+    });
+
+    // Invalid or unavailable content should retain its original 404 behavior.
+    if (started.status === 404) return c.raw(p, headers, method, signal);
+
+    assert.equal(started.status, 201, JSON.stringify(started.body));
+
+    const { leaseId, token } = started.body;
+    const separator = p.includes("?") ? "&" : "?";
+    const leasedPath = `${p}${separator}profile=${encodeURIComponent(profileId)}&lease=${encodeURIComponent(leaseId)}&token=${encodeURIComponent(token)}`;
+
+    try {
+      return await c.raw(leasedPath, headers, method, signal);
+    } finally {
+      await c.post("/api/stream/playback/release", { leaseId, token });
+    }
+  };
 
   before(async () => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lumeo-video-"));
@@ -136,8 +173,84 @@ describe("Streaming and playback progress", { skip }, () => {
       assert.equal((await new Client(base).raw("/api/stream/movies/stream-movie")).status, 401);
     });
 
+    it("starts, renews and releases a playback lease", async () => {
+      const started = await alice.post("/api/stream/playback/start", {
+        profileId: aliceMain, kind: "movie", contentId: "stream-movie",
+      });
+      assert.equal(started.status, 201);
+      const { leaseId, token, expiresAt } = started.body;
+      assert.ok(leaseId);
+      assert.ok(token);
+      assert.ok(expiresAt);
+
+      const heartbeat = await alice.post("/api/stream/playback/heartbeat", { leaseId, token });
+      assert.equal(heartbeat.status, 200);
+      assert.equal(heartbeat.body.renewed, true);
+
+      const released = await alice.post("/api/stream/playback/release", { leaseId, token });
+      assert.equal(released.status, 200);
+      assert.equal(released.body.released, true);
+    });
+
+    it("enforces the concurrent playback limit and reuses a released slot", async () => {
+      const first = await alice.post("/api/stream/playback/start", {
+        profileId: aliceMain, kind: "movie", contentId: "stream-movie",
+      });
+      assert.equal(first.status, 201);
+
+      const second = await alice.post("/api/stream/playback/start", {
+        profileId: aliceMain, kind: "movie", contentId: "stream-movie",
+      });
+      assert.equal(second.status, 429);
+
+      const released = await alice.post("/api/stream/playback/release", {
+        leaseId: first.body.leaseId, token: first.body.token,
+      });
+      assert.equal(released.status, 200);
+
+      const replacement = await alice.post("/api/stream/playback/start", {
+        profileId: aliceMain, kind: "movie", contentId: "stream-movie",
+      });
+      assert.equal(replacement.status, 201);
+
+      await alice.post("/api/stream/playback/release", {
+        leaseId: replacement.body.leaseId, token: replacement.body.token,
+      });
+    });
+
+    it("does not allow another account to use a playback lease", async () => {
+      const started = await alice.post("/api/stream/playback/start", {
+        profileId: aliceMain, kind: "movie", contentId: "stream-movie",
+      });
+      assert.equal(started.status, 201);
+
+      const attempt = await bob.post("/api/stream/playback/heartbeat", {
+        leaseId: started.body.leaseId, token: started.body.token,
+      });
+      assert.equal(attempt.status, 404);
+
+      await alice.post("/api/stream/playback/release", {
+        leaseId: started.body.leaseId, token: started.body.token,
+      });
+    });
+
+    it("does not allow a different login session to use a playback lease", async () => {
+      const started = await alice.post("/api/stream/playback/start", {
+        profileId: aliceMain, kind: "movie", contentId: "stream-movie",
+      });
+      assert.equal(started.status, 201);
+
+      const attempt = await aliceTablet.post("/api/stream/playback/heartbeat", {
+        leaseId: started.body.leaseId, token: started.body.token,
+      });
+      assert.equal(attempt.status, 404);
+
+      await alice.post("/api/stream/playback/release", {
+        leaseId: started.body.leaseId, token: started.body.token,
+      });
+    });
     it("serves the whole file with range support advertised", async () => {
-      const res = await alice.raw("/api/stream/movies/stream-movie");
+      const res = await streamRaw(alice, "/api/stream/movies/stream-movie");
       assert.equal(res.status, 200);
       assert.equal(res.headers.get("accept-ranges"), "bytes");
       assert.equal(res.headers.get("content-type"), "video/mp4");
@@ -146,7 +259,7 @@ describe("Streaming and playback progress", { skip }, () => {
     });
 
     it("serves an exact byte range with 206 and Content-Range", async () => {
-      const res = await alice.raw("/api/stream/movies/stream-movie", { Range: "bytes=100-299" });
+      const res = await streamRaw(alice, "/api/stream/movies/stream-movie", { Range: "bytes=100-299" });
       assert.equal(res.status, 206);
       assert.equal(res.headers.get("content-range"), `bytes 100-299/${file.length}`);
       assert.equal(res.headers.get("content-length"), "200");
@@ -154,38 +267,38 @@ describe("Streaming and playback progress", { skip }, () => {
     });
 
     it("supports open-ended and suffix ranges (what players use to read the end of an mp4)", async () => {
-      const open = await alice.raw("/api/stream/movies/stream-movie", { Range: `bytes=${file.length - 50}-` });
+      const open = await streamRaw(alice, "/api/stream/movies/stream-movie", { Range: `bytes=${file.length - 50}-` });
       assert.equal(open.status, 206);
       assert.deepEqual(Buffer.from(await open.arrayBuffer()), file.subarray(file.length - 50));
-      const suffix = await alice.raw("/api/stream/movies/stream-movie", { Range: "bytes=-64" });
+      const suffix = await streamRaw(alice, "/api/stream/movies/stream-movie", { Range: "bytes=-64" });
       assert.equal(suffix.headers.get("content-range"), `bytes ${file.length - 64}-${file.length - 1}/${file.length}`);
       assert.deepEqual(Buffer.from(await suffix.arrayBuffer()), file.subarray(file.length - 64));
     });
 
     it("handles a seek: jumping around the file returns the right bytes each time", async () => {
       for (const start of [900_000, 12, 500_001, 0, 999_900]) {
-        const res = await alice.raw("/api/stream/movies/stream-movie", { Range: `bytes=${start}-${start + 999}` });
+        const res = await streamRaw(alice, "/api/stream/movies/stream-movie", { Range: `bytes=${start}-${start + 999}` });
         const expected = file.subarray(start, Math.min(start + 1000, file.length));
         assert.deepEqual(Buffer.from(await res.arrayBuffer()), expected, `range starting at ${start}`);
       }
     });
 
     it("answers 416 with the file size when the range is past the end", async () => {
-      const res = await alice.raw("/api/stream/movies/stream-movie", { Range: `bytes=${file.length}-` });
+      const res = await streamRaw(alice, "/api/stream/movies/stream-movie", { Range: `bytes=${file.length}-` });
       assert.equal(res.status, 416);
       assert.equal(res.headers.get("content-range"), `bytes */${file.length}`);
     });
 
     it("ignores a multi-range or malformed header and sends the whole file", async () => {
       for (const h of ["bytes=0-10,20-30", "bytes=oops", "bytes=50-10"]) {
-        const res = await alice.raw("/api/stream/movies/stream-movie", { Range: h });
+        const res = await streamRaw(alice, "/api/stream/movies/stream-movie", { Range: h });
         assert.equal(res.status, 200, h);
         assert.equal((await res.arrayBuffer()).byteLength, file.length);
       }
     });
 
     it("answers HEAD with headers and no body", async () => {
-      const res = await alice.raw("/api/stream/movies/stream-movie", {}, "HEAD");
+      const res = await streamRaw(alice, "/api/stream/movies/stream-movie", {}, "HEAD");
       assert.equal(res.status, 200);
       assert.equal(res.headers.get("content-length"), String(file.length));
       assert.equal((await res.arrayBuffer()).byteLength, 0);
@@ -193,38 +306,38 @@ describe("Streaming and playback progress", { skip }, () => {
 
     it("survives a viewer disconnecting mid-stream", async () => {
       const ctrl = new AbortController();
-      const res = await alice.raw("/api/stream/movies/stream-movie", {}, "GET", ctrl.signal);
+      const res = await streamRaw(alice, "/api/stream/movies/stream-movie", {}, "GET", ctrl.signal);
       const reader = res.body!.getReader();
       await reader.read();
       ctrl.abort();
       await reader.cancel().catch(() => undefined);
       await new Promise((r) => setTimeout(r, 100));
-      assert.equal((await alice.raw("/api/stream/movies/stream-movie", { Range: "bytes=0-9" })).status, 206);
+      assert.equal((await streamRaw(alice, "/api/stream/movies/stream-movie", { Range: "bytes=0-9" })).status, 206);
       assert.equal((await alice.get("/api/health")).status, 200);
     });
 
     it("streams episodes", async () => {
-      const res = await alice.raw(`/api/stream/episodes/${ep1}`, { Range: "bytes=0-99" });
+      const res = await streamRaw(alice, `/api/stream/episodes/${ep1}`, { Range: "bytes=0-99" });
       assert.equal(res.status, 206);
       assert.deepEqual(Buffer.from(await res.arrayBuffer()), file.subarray(0, 100));
     });
 
     it("returns 404 for unknown, unpublished, video-less, missing-file and series slugs", async () => {
       for (const slug of ["nope", "hidden", "no-video", "gone", "stream-series"]) {
-        assert.equal((await alice.raw(`/api/stream/movies/${slug}`)).status, 404, slug);
+        assert.equal((await streamRaw(alice, `/api/stream/movies/${slug}`)).status, 404, slug);
       }
       assert.equal((await alice.raw("/api/stream/episodes/not-an-id")).status, 404);
       assert.equal((await alice.raw("/api/stream/episodes/aaaaaaaaaaaaaaaaaaaaaaaa")).status, 404);
     });
 
     it("refuses file names that try to escape the video folder", async () => {
-      const res = await alice.raw("/api/stream/movies/evil");
+      const res = await streamRaw(alice, "/api/stream/movies/evil");
       assert.equal(res.status, 404);
       assert.doesNotMatch(await res.text(), /root:/);
     });
 
     it("handles an empty file", async () => {
-      const res = await alice.raw("/api/stream/movies/empty");
+      const res = await streamRaw(alice, "/api/stream/movies/empty");
       assert.equal(res.status, 200);
       assert.equal((await res.arrayBuffer()).byteLength, 0);
     });
@@ -242,7 +355,7 @@ describe("Streaming and playback progress", { skip }, () => {
     it("stops streaming for a session that was signed out (expired or revoked session)", async () => {
       const c = new Client(base);
       await c.post("/api/auth/login", { email: creds("alice").email, password: "Passw0rdOk" });
-      assert.equal((await c.raw("/api/stream/movies/stream-movie", { Range: "bytes=0-9" })).status, 206);
+      assert.equal((await streamRaw(c, "/api/stream/movies/stream-movie", { Range: "bytes=0-9" })).status, 206);
       await c.post("/api/auth/logout");
       const stale = new Client(base);
       stale.setCookie("access_token", "garbage");

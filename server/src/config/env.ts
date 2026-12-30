@@ -34,6 +34,7 @@ const schema = z.object({
   RAZORPAY_KEY_SECRET: z.string().min(1).optional(),
   RAZORPAY_WEBHOOK_SECRET: z.string().optional(),
   MOCK_PAYMENTS: z.enum(["true", "false"]).default("false").transform((v) => v === "true"),
+  BILLING_PURCHASES_ENABLED: z.enum(["true", "false"]).default("false").transform((v) => v === "true"),
   // When "true", watching needs an active plan and respects its device limit.
   ENFORCE_SUBSCRIPTION: z.enum(["true", "false"]).default("false").transform((v) => v === "true"),
     EMAIL_FROM: z.string().optional(),

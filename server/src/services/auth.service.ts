@@ -39,6 +39,12 @@ export async function register(input: { name: string; email: string; password: s
   const user = await User.create({ name: input.name, email, passwordHash });
   await Profile.create({ user: user._id, name: input.name.split(/\s+/)[0].slice(0, 30) });
 
+  const verificationToken = newRefreshToken();
+  user.emailVerificationTokenHash = hashToken(verificationToken);
+  user.emailVerificationExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  await user.save();
+  void emails.sendEmailVerification(user, verificationToken);
+
   await security.recordSuccess({ email, userId: user.id, ip: meta.ip, userAgent: meta.userAgent, device: parseDevice(meta.userAgent) }, { suspicious: false });
   void emails.sendWelcome(user);
   return { user, tokens: await startSession(user, meta) };
@@ -114,4 +120,116 @@ export async function changePassword(userId: string, sessionId: string, input: {
   // Everyone else is signed out; the device that made the change stays signed in.
   await Session.updateMany({ user: userId, _id: { $ne: sessionId }, revokedAt: { $exists: false } }, { revokedAt: new Date() });
   void emails.sendPasswordChanged(user);
+}
+
+/** Sends a reset link without revealing whether the email exists. */
+export async function requestPasswordReset(emailInput: string) {
+  const email = emailInput.toLowerCase();
+  const user = await User.findOne({ email });
+
+  if (!user) return;
+
+  const token = newRefreshToken();
+  const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
+
+  await User.updateOne(
+    { _id: user._id },
+    {
+      $set: {
+        passwordResetTokenHash: hashToken(token),
+        passwordResetExpiresAt: expiresAt,
+      },
+    },
+  );
+
+  void emails.sendPasswordReset(user, token);
+}
+
+/** Consumes the reset token atomically and signs out every device. */
+export async function resetPassword(token: string, newPassword: string) {
+  const tokenHash = hashToken(token);
+  const now = new Date();
+
+  const user = await User.findOne({
+    passwordResetTokenHash: tokenHash,
+    passwordResetExpiresAt: { $gt: now },
+  });
+
+  if (!user) throw new AppError(400, "This password reset link is invalid or expired.");
+
+  const passwordHash = await bcrypt.hash(newPassword, BCRYPT_COST);
+
+  const result = await User.updateOne(
+    {
+      _id: user._id,
+      passwordResetTokenHash: tokenHash,
+      passwordResetExpiresAt: { $gt: new Date() },
+    },
+    {
+      $set: { passwordHash },
+      $unset: {
+        passwordResetTokenHash: 1,
+        passwordResetExpiresAt: 1,
+      },
+    },
+  );
+
+  if (result.modifiedCount !== 1) {
+    throw new AppError(400, "This password reset link is invalid or expired.");
+  }
+
+  await Session.updateMany(
+    { user: user._id, revokedAt: { $exists: false } },
+    { $set: { revokedAt: new Date() } },
+  );
+
+  void emails.sendPasswordChanged(user);
+}
+
+/** Verifies an email using a single-use, expiring token. */
+export async function verifyEmail(token: string) {
+  const tokenHash = hashToken(token);
+
+  const result = await User.updateOne(
+    {
+      emailVerificationTokenHash: tokenHash,
+      emailVerificationExpiresAt: { $gt: new Date() },
+      emailVerified: false,
+    },
+    {
+      $set: { emailVerified: true },
+      $unset: {
+        emailVerificationTokenHash: 1,
+        emailVerificationExpiresAt: 1,
+      },
+    },
+  );
+
+  if (result.modifiedCount !== 1) {
+    throw new AppError(400, "This verification link is invalid, expired, or already used.");
+  }
+}
+
+/** Resends verification without revealing whether an account exists. */
+export async function resendVerification(emailInput: string) {
+  const email = emailInput.toLowerCase();
+  const user = await User.findOne({ email });
+
+  if (!user || user.emailVerified) return;
+
+  const token = newRefreshToken();
+
+  const result = await User.updateOne(
+    { _id: user._id, emailVerified: false },
+    {
+      $set: {
+        emailVerificationTokenHash: hashToken(token),
+        emailVerificationExpiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+      },
+    },
+  );
+
+  if (result.modifiedCount !== 1) return;
+
+  void emails.sendEmailVerification(user, token);
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Button } from "@/components/ui/Button";
@@ -37,6 +38,11 @@ export function LoginForm() {
     <form onSubmit={onSubmit} noValidate className="space-y-4">
       <Field label="Email" name="email" type="email" autoComplete="email" error={errors.email} />
       <Field label="Password" name="password" type="password" autoComplete="current-password" error={errors.password} />
+      <div className="text-right">
+        <Link href="/forgot-password" className="text-sm text-ink underline underline-offset-4">
+          Forgot password?
+        </Link>
+      </div>
       {formError && <p role="alert" className="text-sm text-danger">{formError}</p>}
       <Button type="submit" loading={loading} className="w-full" size="lg">Sign in</Button>
     </form>

@@ -43,6 +43,10 @@ export async function getBilling(userId: string) {
 }
 
 export async function createCheckout(userId: string, plan: PlanId) {
+  if (!env.BILLING_PURCHASES_ENABLED) {
+    throw new AppError(403, "New plan purchases are currently unavailable");
+  }
+
   const current = await getBilling(userId);
   if (current.status === "active" && PLANS[current.plan as PlanId].pricePaise > PLANS[plan].pricePaise)
     throw new AppError(409, "To move to a cheaper plan, schedule a downgrade instead");
@@ -283,4 +287,19 @@ export async function assertCanStream(userId: string, role: string) {
   if (b.status !== "active") throw new AppError(402, "An active plan is required to watch");
   const devices = await Session.countDocuments({ user: userId, revokedAt: { $exists: false }, expiresAt: { $gt: new Date() } });
   if (devices > b.limits!.maxDevices) throw new AppError(403, `Your ${b.limits!.name} plan allows ${b.limits!.maxDevices} signed-in device(s). Sign out of another device in Account.`);
+}
+export function isSubscriptionEnforced(): boolean {
+  return env.ENFORCE_SUBSCRIPTION;
+}
+
+export async function getPlaybackLimit(userId: string, role: string): Promise<number> {
+  if (role === "admin" || !env.ENFORCE_SUBSCRIPTION) return 1;
+
+  const billing = await getBilling(userId);
+
+  if (billing.status !== "active" || !billing.limits) {
+    throw new AppError(402, "An active plan is required to watch");
+  }
+
+  return billing.limits.maxStreams;
 }

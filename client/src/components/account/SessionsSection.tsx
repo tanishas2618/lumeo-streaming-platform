@@ -99,6 +99,8 @@ export function SessionsSection() {
                 </p>
                 <p className="text-sm text-ink-muted">
                   Active {timeAgo(s.lastUsedAt)}
+                  {" · Expires "}
+                  {new Date(s.expiresAt).toLocaleString()}
                   {s.ip && ` · ${s.ip}`}
                 </p>
               </div>

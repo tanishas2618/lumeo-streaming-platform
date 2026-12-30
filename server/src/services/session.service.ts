@@ -15,6 +15,7 @@ export async function listSessions(userId: string, currentSessionId: string) {
     ip: s.ip ?? null,
     createdAt: s.createdAt,
     lastUsedAt: s.lastUsedAt,
+    expiresAt: s.expiresAt,
     current: s.id === currentSessionId,
   }));
 }

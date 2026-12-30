@@ -30,3 +30,13 @@ export const parentPinLimiter = rateLimit({
   skip: () => env.NODE_ENV === "test",
   message: { message: "Too many PIN attempts. Please try again in 15 minutes." },
 });
+
+/** Limits password reset and email verification requests. */
+export const sensitiveAuthLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 5,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  skip: () => env.NODE_ENV === "test",
+  message: { message: "Too many security requests. Please try again later." },
+});

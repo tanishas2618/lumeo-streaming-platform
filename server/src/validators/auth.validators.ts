@@ -20,3 +20,16 @@ export const changePasswordBody = z.object({
   currentPassword: z.string().min(1, "Enter your current password").max(128),
   newPassword: registerBody.shape.password,
 });
+
+export const forgotPasswordBody = z.object({
+  email: z.email("Enter a valid email address").max(254),
+});
+
+export const resetPasswordBody = z.object({
+  token: z.string().min(1).max(200),
+  newPassword: registerBody.shape.password,
+});
+
+export const verifyEmailBody = z.object({
+  token: z.string().min(1).max(200),
+});

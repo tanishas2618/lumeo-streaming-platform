@@ -87,9 +87,37 @@ describe("Recommendations", { skip }, () => {
     assert.equal(r.status, 200);
     assert.equal(new Set(slugs(r)).size, 5);
   });
+
+  it("uses My List as a taste signal and refreshes recommendations after add and remove", async () => {
+    const before = slugs(await get(adult));
+    assert.ok(before.includes("space-1"));
+
+    const added = await alice.post("/api/watchlist", {
+      profileId: adult,
+      titleId: ids["space-1"],
+    });
+
+    assert.equal(added.status, 200);
+    assert.equal(added.body.added, true);
+
+    const afterAdd = slugs(await get(adult));
+    assert.ok(!afterAdd.includes("space-1"));
+    assert.ok(afterAdd.indexOf("space-2") < afterAdd.indexOf("romcom"));
+
+    const removed = await alice.delete(
+      `/api/watchlist/${ids["space-1"]}?profileId=${adult}`,
+    );
+
+    assert.equal(removed.status, 200);
+    assert.equal(removed.body.removed, true);
+
+    const afterRemove = slugs(await get(adult));
+    assert.ok(afterRemove.includes("space-1"));
+  });
   it("ranks titles like the one you liked first (More Like This)", async () => {
     await feedback(ids["space-1"], "more_like_this");
     const s = slugs(await get(adult));
+    assert.ok(!s.includes("space-1"));
     assert.ok(s.indexOf("space-2") < s.indexOf("romcom"));
     assert.ok(s.indexOf("space-3") < s.indexOf("romcom"));
   });

@@ -1,13 +1,14 @@
 "use client";
 
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { VideoPlayer } from "@/components/player/VideoPlayer";
 import { Button } from "@/components/ui/Button";
+import { useToast } from "@/components/ui/Toast";
 import { ApiError } from "@/lib/api";
 import { authApi } from "@/lib/auth-api";
-import { progressApi, streamUrl, type Kind } from "@/lib/progress-api";
+import { playbackApi, progressApi, streamUrl, type Kind, type PlaybackLease } from "@/lib/progress-api";
 import { titlesApi } from "@/lib/titles-api";
 
 type Ready = { status: "ready"; kind: Kind; contentId: string; title: string; subtitle?: string; startAt: number; introStart?: number; introEnd?: number; nextId?: string };
@@ -20,6 +21,9 @@ export function WatchClient() {
   const { activeProfile } = useAuth();
   const profileId = activeProfile?.id;
   const [state, setState] = useState<State>({ status: "loading" });
+  const [lease, setLease] = useState<PlaybackLease | null>(null);
+  const leaseRef = useRef<PlaybackLease | null>(null);
+  const heartbeatInFlight = useRef(false);
 
   useEffect(() => {
     if (!profileId) return;
@@ -64,29 +68,155 @@ export function WatchClient() {
     };
   }, [slug, episodeId, profileId, router]);
 
+  const playbackStatus = state.status;
+  const playbackKind = state.status === "ready" ? state.kind : null;
+  const playbackContentId = state.status === "ready" ? state.contentId : null;
+
+  useEffect(() => {
+    if (!profileId || playbackStatus !== "ready" || !playbackKind || !playbackContentId) {
+      return;
+    }
+
+    let cancelled = false;
+    let currentLease: PlaybackLease | null = null;
+
+    void playbackApi.start({
+      profileId,
+      kind: playbackKind,
+      contentId: playbackContentId,
+    }).then((created) => {
+      if (cancelled) {
+        void playbackApi.release(created).catch(() => undefined);
+        return;
+      }
+      currentLease = created;
+      leaseRef.current = created;
+      setLease(created);
+    }).catch((err) => {
+      if (!cancelled) {
+        setState({
+          status: "error",
+          message: err instanceof Error ? err.message : "Could not start playback.",
+        });
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      const activeLease = leaseRef.current ?? currentLease;
+      leaseRef.current = null;
+      if (activeLease) void playbackApi.release(activeLease).catch(() => undefined);
+      setLease(null);
+    };
+  }, [profileId, playbackStatus, playbackKind, playbackContentId]);
+
+  useEffect(() => {
+    if (!lease) return;
+
+    let cancelled = false;
+
+    const timer = window.setInterval(async () => {
+      if (cancelled || heartbeatInFlight.current) return;
+
+      heartbeatInFlight.current = true;
+
+      try {
+        await playbackApi.heartbeat(lease);
+      } catch (err) {
+        if (cancelled) return;
+
+        if (err instanceof ApiError) {
+          if (err.status === 401) {
+            router.replace("/login");
+          } else if (err.status === 403 || err.status === 429) {
+            setState({
+              status: "error",
+              message: err.message || "Playback is no longer allowed.",
+            });
+          } else if (err.status === 404) {
+            console.warn("Playback lease expired; waiting for player recovery.");
+          } else if (err.status === 0) {
+            console.warn("Temporary network issue during playback heartbeat.");
+          } else {
+            console.warn("Playback heartbeat failed:", err);
+          }
+        } else {
+          console.warn("Playback heartbeat failed:", err);
+        }
+      } finally {
+        heartbeatInFlight.current = false;
+      }
+    }, 30_000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [lease, router]);
   const goBack = useCallback(() => {
     if (window.history.length > 1) router.back();
     else router.push(`/title/${slug}`);
   }, [router, slug]);
 
+  const ready = state.status === "ready" ? state : null;
   const recover = useCallback(async () => {
     try {
-      await authApi.me(); // refreshes the session when the access token has expired
+      await authApi.me();
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) router.replace("/login");
       throw err;
     }
-  }, [router]);
 
-  const ready = state.status === "ready" ? state : null;
+    if (!lease || !profileId || !ready) {
+      throw new Error("Playback session is unavailable.");
+    }
+
+    try {
+      await playbackApi.heartbeat(lease);
+    } catch (err) {
+      if (!(err instanceof ApiError) || err.status !== 404) {
+        throw err;
+      }
+
+      await playbackApi.release(lease).catch(() => undefined);
+
+      const replacement = await playbackApi.start({
+        profileId,
+        kind: ready.kind,
+        contentId: ready.contentId,
+      });
+
+      leaseRef.current = replacement;
+      setLease(replacement);
+    }
+  }, [router, lease, profileId, ready]);
+
+  const { push } = useToast();
+  const lastSaveErrorAt = useRef(0);
+
   const save = useCallback(
-    ({ position, duration }: { position: number; duration: number }) => {
-      if (!profileId || !ready) return;
-      progressApi
-        .save({ profileId, kind: ready.kind, contentId: ready.contentId, positionSec: position, durationSec: duration }, { keepalive: true })
-        .catch((err) => console.warn("Could not save progress:", err));
+    ({ position, duration }: { position: number; duration: number }): Promise<void> => {
+      if (!profileId || !ready) return Promise.resolve();
+
+      return progressApi
+        .save(
+          { profileId, kind: ready.kind, contentId: ready.contentId, positionSec: position, durationSec: duration },
+          { keepalive: true },
+        )
+        .then(() => undefined)
+        .catch((err) => {
+          console.warn("Could not save progress:", err);
+
+          const now = Date.now();
+          if (now - lastSaveErrorAt.current >= 30_000) {
+            lastSaveErrorAt.current = now;
+            push("Playback progress could not be saved. It will be retried.", "error");
+          }
+
+          throw err;
+        });
     },
-    [profileId, ready],
+    [profileId, ready, push],
   );
 
   if (state.status === "error") {
@@ -98,7 +228,7 @@ export function WatchClient() {
       </main>
     );
   }
-  if (!ready) {
+  if (!ready || !lease) {
     return (
       <div className="flex h-screen items-center justify-center" role="status" aria-label="Loading video">
         <span className="size-10 animate-spin rounded-full border-4 border-white/20 border-t-accent" />
@@ -108,7 +238,7 @@ export function WatchClient() {
   return (
     <VideoPlayer
       key={ready.contentId}
-      src={`${streamUrl(ready.kind, ready.contentId)}?profile=${profileId}`}
+      src={`${streamUrl(ready.kind, ready.contentId)}?profile=${profileId}&lease=${lease.leaseId}&token=${lease.token}`}
       introStart={ready.introStart}
       introEnd={ready.introEnd}
       onNext={ready.nextId ? () => router.replace(`/watch/${slug}?ep=${ready.nextId}`) : undefined}

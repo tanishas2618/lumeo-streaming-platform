@@ -26,3 +26,31 @@ export const continueApi = {
 export function streamUrl(kind: Kind, contentId: string): string {
   return `${API_URL}/api/stream/${kind === "movie" ? "movies" : "episodes"}/${encodeURIComponent(contentId)}`;
 }
+
+
+export type PlaybackLease = {
+  leaseId: string;
+  token: string;
+  expiresAt: string;
+};
+
+export const playbackApi = {
+  start: (input: Content) =>
+    apiFetch<PlaybackLease>("/api/stream/playback/start", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  heartbeat: (lease: PlaybackLease) =>
+    apiFetch<{ renewed: boolean; expiresAt: string }>("/api/stream/playback/heartbeat", {
+      method: "POST",
+      body: JSON.stringify({ leaseId: lease.leaseId, token: lease.token }),
+    }),
+
+  release: (lease: PlaybackLease) =>
+    apiFetch<{ released: boolean }>("/api/stream/playback/release", {
+      method: "POST",
+      body: JSON.stringify({ leaseId: lease.leaseId, token: lease.token }),
+      keepalive: true,
+    }),
+};

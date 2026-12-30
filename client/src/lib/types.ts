@@ -32,6 +32,7 @@ export type DeviceSession = {
   ip: string | null;
   createdAt: string;
   lastUsedAt: string;
+  expiresAt: string;
   current: boolean;
 };
 

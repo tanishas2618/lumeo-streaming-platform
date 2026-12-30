@@ -26,7 +26,19 @@ export async function sendMail(mail: Mail): Promise<void> {
       secure: port === 465,
       auth: env.SMTP_USER ? { user: env.SMTP_USER, pass: env.SMTP_PASS } : undefined,
     });
-    await transporter.sendMail({ from: env.EMAIL_FROM || "Lumeo <no-reply@lumeo.local>", ...mail });
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        await transporter.sendMail({ from: env.EMAIL_FROM || "Lumeo <no-reply@lumeo.local>", ...mail });
+        return;
+      } catch (err) {
+        lastError = err;
+        if (attempt < 3) {
+          await new Promise((resolve) => setTimeout(resolve, attempt * 500));
+        }
+      }
+    }
+    console.error("Email failed after 3 attempts:", lastError instanceof Error ? lastError.message : lastError);
   } catch (err) {
     console.error("Email failed:", err instanceof Error ? err.message : err);
   }
