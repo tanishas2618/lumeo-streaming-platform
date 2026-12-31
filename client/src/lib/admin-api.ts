@@ -55,7 +55,7 @@ export const contentApi = {
 };
 
 export type Stats = {
-  totals: { users: number; titles: number; activeSubscriptions: number; revenuePaise: number; revenueLast30Paise: number; paidPayments: number; failedPayments: number };
+  totals: { users: number; titles: number; movies: number; series: number; publishedTitles: number; unpublishedTitles: number; activeSubscriptions: number; revenuePaise: number; revenueLast30Paise: number; paidPayments: number; failedPayments: number };
   viewsByDay: { day: string; count: number }[];
   revenueByDay: { day: string; paise: number }[];
   popular: { title: string; viewers: number }[];

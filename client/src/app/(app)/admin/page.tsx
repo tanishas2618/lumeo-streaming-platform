@@ -24,7 +24,8 @@ export default function AdminDashboard() {
   if (!s) return <p className="text-ink-muted">Loading…</p>;
   const t = s.totals;
   const cards: [string, string][] = [
-    ["Users", String(t.users)], ["Titles", String(t.titles)], ["Active plans", String(t.activeSubscriptions)],
+    ["Users", String(t.users)], ["Titles", String(t.titles)], ["Movies", String(t.movies ?? 0)], ["Series", String(t.series ?? 0)],
+    ["Published titles", String(t.publishedTitles ?? 0)], ["Unpublished titles", String(t.unpublishedTitles ?? 0)], ["Active plans", String(t.activeSubscriptions)],
     ["Revenue (all time)", `₹${t.revenuePaise / 100}`], ["Revenue (30 days)", `₹${t.revenueLast30Paise / 100}`], ["Failed payments", String(t.failedPayments)],
   ];
   const logins = Object.values(s.logins.reduce<Record<string, { day: string; ok: number; failed: number }>>((a, l) => {

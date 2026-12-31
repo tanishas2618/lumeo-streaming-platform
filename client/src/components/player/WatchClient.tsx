@@ -12,7 +12,10 @@ import { playbackApi, progressApi, streamUrl, type Kind, type PlaybackLease } fr
 import { titlesApi } from "@/lib/titles-api";
 
 type Ready = { status: "ready"; kind: Kind; contentId: string; title: string; subtitle?: string; startAt: number; introStart?: number; introEnd?: number; nextId?: string };
-type State = { status: "loading" } | { status: "error"; message: string } | Ready;
+type State =
+  | { status: "loading" }
+  | { status: "error"; message: string; subscriptionRequired?: boolean }
+  | Ready;
 
 export function WatchClient() {
   const { slug } = useParams<{ slug: string }>();
@@ -96,7 +99,13 @@ export function WatchClient() {
       if (!cancelled) {
         setState({
           status: "error",
-          message: err instanceof Error ? err.message : "Could not start playback.",
+          message:
+            err instanceof ApiError && err.status === 402
+              ? "An active subscription is required to watch this title."
+              : err instanceof Error
+                ? err.message
+                : "Could not start playback.",
+          subscriptionRequired: err instanceof ApiError && err.status === 402,
         });
       }
     });
@@ -222,9 +231,14 @@ export function WatchClient() {
   if (state.status === "error") {
     return (
       <main className="flex h-screen flex-col items-center justify-center gap-4 px-6 text-center text-white">
-        <h1 className="font-display text-2xl font-semibold">Cannot play this</h1>
+        <h1 className="font-display text-2xl font-semibold">
+          {state.subscriptionRequired ? "Subscription required" : "Cannot play this"}
+        </h1>
         <p className="max-w-sm text-white/70">{state.message}</p>
-        <Button onClick={goBack}>Go back</Button>
+        {state.subscriptionRequired && (
+          <Button onClick={() => router.push("/billing")}>View Plans</Button>
+        )}
+        <Button variant="secondary" onClick={goBack}>Go back</Button>
       </main>
     );
   }

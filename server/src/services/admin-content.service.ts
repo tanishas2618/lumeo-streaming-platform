@@ -206,8 +206,14 @@ export async function addEpisode(a: Actor, seasonId: string, body: EpisodeBody) 
 }
 
 export async function updateEpisode(a: Actor, id: string, body: Partial<EpisodeBody>) {
-  checkIntro(body);
-  const e = need(ok(id) ? await Episode.findByIdAndUpdate(id, body, { returnDocument: "after", runValidators: true }) : null, "Episode");
+  const e = need(ok(id) ? await Episode.findById(id) : null, "Episode");
+  checkIntro({
+    ...body,
+    introStart: body.introStart !== undefined ? body.introStart : e.introStart ?? undefined,
+    introEnd: body.introEnd !== undefined ? body.introEnd : e.introEnd ?? undefined,
+  });
+  e.set(body);
+  await e.save();
   await audit(a, "episode.update", `Updated S${e.seasonNumber} E${e.number}`, id);
   return e;
 }

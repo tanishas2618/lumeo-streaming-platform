@@ -4,6 +4,8 @@ import { Episode } from "../models/Episode";
 import { Feedback } from "../models/Feedback";
 import { LoginEvent } from "../models/LoginEvent";
 import { Payment, Subscription } from "../models/Billing";
+import { PlaybackLease } from "../models/PlaybackLease";
+import { Watchlist } from "../models/Watchlist";
 import { Season } from "../models/Season";
 import { Title } from "../models/Title";
 import { User } from "../models/User";
@@ -27,21 +29,84 @@ const dir = (o: unknown) => (o === "asc" ? 1 : -1);
 export async function stats() {
   const since = new Date(Date.now() - 30 * 86_400_000);
   const day = (f: string) => ({ $dateToString: { format: "%Y-%m-%d", date: f } });
-  const [users, titles, activeSubs, paid, failed, plays, revenueByDay, popular, plans, logins] = await Promise.all([
-    User.countDocuments(), Title.countDocuments(), Subscription.countDocuments({ currentPeriodEnd: { $gt: new Date() } }),
-    Payment.aggregate([{ $match: { status: "paid", provider: { $nin: ["mock", "stripe_test"] } } }, { $group: { _id: null, total: { $sum: "$amountPaise" }, n: { $sum: 1 }, last30: { $sum: { $cond: [{ $gte: ["$createdAt", since] }, "$amountPaise", 0] } } } }]),
-    Payment.countDocuments({ status: "failed" }),
-    WatchProgress.aggregate([{ $match: { updatedAt: { $gte: since } } }, { $group: { _id: day("$updatedAt"), n: { $sum: 1 } } }, { $sort: { _id: 1 } }]),
-    Payment.aggregate([{ $match: { status: "paid", provider: { $nin: ["mock", "stripe_test"] }, createdAt: { $gte: since } } }, { $group: { _id: day("$createdAt"), paise: { $sum: "$amountPaise" } } }, { $sort: { _id: 1 } }]),
-    WatchProgress.aggregate([{ $group: { _id: { t: "$title", p: "$profile" } } }, { $group: { _id: "$_id.t", viewers: { $sum: 1 } } }, { $sort: { viewers: -1 } }, { $limit: 5 }, { $lookup: { from: "titles", localField: "_id", foreignField: "_id", as: "t" } }, { $project: { viewers: 1, title: { $arrayElemAt: ["$t.title", 0] } } }]),
-    Subscription.aggregate([{ $match: { currentPeriodEnd: { $gt: new Date() } } }, { $group: { _id: "$plan", n: { $sum: 1 } } }]),
+  const [users, titleCounts, plans, paymentStats, failed, activity, logins] = await Promise.all([
+    User.countDocuments(),
+    Title.aggregate<{ total: number; movies: number; series: number; published: number; unpublished: number }>([{
+      $group: {
+        _id: null,
+        total: { $sum: 1 },
+        movies: { $sum: { $cond: [{ $eq: ["$type", "movie"] }, 1, 0] } },
+        series: { $sum: { $cond: [{ $eq: ["$type", "series"] }, 1, 0] } },
+        published: { $sum: { $cond: ["$published", 1, 0] } },
+        unpublished: { $sum: { $cond: ["$published", 0, 1] } },
+      },
+    }]),
+    Subscription.aggregate<{ _id: string; n: number }>([
+      { $match: { currentPeriodEnd: { $gt: new Date() } } },
+      { $group: { _id: "$plan", n: { $sum: 1 } } },
+    ]),
+    Payment.aggregate<{ totals: { total: number; n: number; last30: number }[]; byDay: { _id: string; paise: number }[] }>([
+      { $match: { status: "paid", provider: { $nin: ["mock", "stripe_test"] } } },
+      {
+        $facet: {
+          totals: [{
+            $group: {
+              _id: null,
+              total: { $sum: "$amountPaise" },
+              n: { $sum: 1 },
+              last30: { $sum: { $cond: [{ $gte: ["$createdAt", since] }, "$amountPaise", 0] } },
+            },
+          }],
+          byDay: [
+            { $match: { createdAt: { $gte: since } } },
+            { $group: { _id: day("$createdAt"), paise: { $sum: "$amountPaise" } } },
+            { $sort: { _id: 1 } },
+          ],
+        },
+      },
+    ]),
+    Payment.countDocuments({ status: "failed", provider: { $nin: ["mock", "stripe_test"] } }),
+    WatchProgress.aggregate<{
+      plays: { _id: string; n: number }[];
+      popular: { title?: string; viewers: number }[];
+    }>([{
+      $facet: {
+        plays: [
+          { $match: { updatedAt: { $gte: since } } },
+          { $group: { _id: day("$updatedAt"), n: { $sum: 1 } } },
+          { $sort: { _id: 1 } },
+        ],
+        popular: [
+          { $group: { _id: { t: "$title", p: "$profile" } } },
+          { $group: { _id: "$_id.t", viewers: { $sum: 1 } } },
+          { $sort: { viewers: -1 } },
+          { $limit: 5 },
+          { $lookup: { from: "titles", localField: "_id", foreignField: "_id", as: "t" } },
+          { $project: { viewers: 1, title: { $arrayElemAt: ["$t.title", 0] } } },
+        ],
+      },
+    }]),
     LoginEvent.aggregate([{ $match: { createdAt: { $gte: since } } }, { $group: { _id: { ok: "$success", day: day("$createdAt") }, n: { $sum: 1 } } }, { $sort: { "_id.day": 1 } }]),
   ]);
+  const paymentResult = paymentStats[0] ?? { totals: [], byDay: [] };
+  const activityResult = activity[0] ?? { plays: [], popular: [] };
   return {
-    totals: { users, titles, activeSubscriptions: activeSubs, revenuePaise: paid[0]?.total ?? 0, revenueLast30Paise: paid[0]?.last30 ?? 0, paidPayments: paid[0]?.n ?? 0, failedPayments: failed },
-    viewsByDay: plays.map((p) => ({ day: p._id, count: p.n })),
-    revenueByDay: revenueByDay.map((r) => ({ day: r._id, paise: r.paise })),
-    popular: popular.map((p) => ({ title: p.title ?? "Deleted title", viewers: p.viewers })),
+    totals: {
+      users,
+      titles: titleCounts[0]?.total ?? 0,
+      movies: titleCounts[0]?.movies ?? 0,
+      series: titleCounts[0]?.series ?? 0,
+      publishedTitles: titleCounts[0]?.published ?? 0,
+      unpublishedTitles: titleCounts[0]?.unpublished ?? 0,
+      activeSubscriptions: plans.reduce((sum, p) => sum + p.n, 0),
+      revenuePaise: paymentResult.totals[0]?.total ?? 0,
+      revenueLast30Paise: paymentResult.totals[0]?.last30 ?? 0,
+      paidPayments: paymentResult.totals[0]?.n ?? 0,
+      failedPayments: failed,
+    },
+    viewsByDay: activityResult.plays.map((p) => ({ day: p._id, count: p.n })),
+    revenueByDay: paymentResult.byDay.map((r) => ({ day: r._id, paise: r.paise })),
+    popular: activityResult.popular.map((p) => ({ title: p.title ?? "Deleted title", viewers: p.viewers })),
     plans: plans.map((p) => ({ plan: p._id, count: p.n })),
     logins: logins.map((l) => ({ day: l._id.day, success: l._id.ok, count: l.n })),
   };
@@ -81,10 +146,21 @@ export async function updateTitle(a: Actor, id: string, body: object) {
 export async function bulkTitles(a: Actor, ids: string[], action: "publish" | "unpublish" | "delete") {
   const good = ids.filter((i) => isValidObjectId(i));
   if (action === "delete") {
-    const seasons = await Season.find({ title: { $in: good } }, "_id");
-    await Episode.deleteMany({ title: { $in: good } });
-    await Promise.all([Season.deleteMany({ title: { $in: good } }), WatchProgress.deleteMany({ title: { $in: good } }), Feedback.deleteMany({ title: { $in: good } })]);
-    void seasons;
+    const episodes = await Episode.find({ title: { $in: good } }, "_id");
+    const episodeIds = episodes.map((episode) => String(episode._id));
+    await Promise.all([
+      Episode.deleteMany({ title: { $in: good } }),
+      Season.deleteMany({ title: { $in: good } }),
+      WatchProgress.deleteMany({ title: { $in: good } }),
+      Feedback.deleteMany({ title: { $in: good } }),
+      Watchlist.deleteMany({ title: { $in: good } }),
+      PlaybackLease.deleteMany({
+        $or: [
+          { contentKind: "movie", contentId: { $in: good } },
+          { contentKind: "episode", contentId: { $in: episodeIds } },
+        ],
+      }),
+    ]);
   }
   const r = action === "delete" ? await Title.deleteMany({ _id: { $in: good } }) : await Title.updateMany({ _id: { $in: good } }, { published: action === "publish" });
   clearRecommendationCache();
