@@ -24,11 +24,11 @@ if (env.TRUST_PROXY > 0) app.set("trust proxy", env.TRUST_PROXY);
 
 app.use(helmet({ crossOriginResourcePolicy: { policy: "same-site" } }));
 app.use(cors({ origin: env.CLIENT_URL, credentials: true, exposedHeaders: ["Content-Range", "Accept-Ranges", "Content-Length"] }));
-// The webhook signature covers the exact bytes Razorpay sent, so this route reads the raw body.
+// Stripe verifies the signature against the exact raw request body.
 app.post("/api/billing/webhook", express.raw({ type: "application/json", limit: "1mb" }), async (req, res) => {
-  const h = req.headers;
-  res.json(await billing.handleWebhook(req.body as Buffer, h["x-razorpay-signature"] as string | undefined, h["x-razorpay-event-id"] as string | undefined));
-});
+    const signature = req.headers["stripe-signature"];
+    res.json(await billing.handleWebhook(req.body as Buffer, typeof signature === "string" ? signature : undefined));
+  });
 app.use(express.json({ limit: "1mb" }));
 app.use(cookieParser());
 if (env.NODE_ENV !== "test") app.use(morgan("dev"));

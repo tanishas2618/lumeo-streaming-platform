@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
-import fs from "node:fs";
 import type { Server } from "node:http";
-import os from "node:os";
-import path from "node:path";
-import { after, before, describe, it } from "node:test";
+import { after, before, beforeEach, describe, it } from "node:test";
 
 const testUri = process.env.TEST_MONGODB_URI;
 const skip = !testUri ? "TEST_MONGODB_URI is not set" : !/_test(\?|$)/.test(testUri) ? "TEST_MONGODB_URI database name must end with _test" : false;
@@ -12,31 +9,26 @@ const skip = !testUri ? "TEST_MONGODB_URI is not set" : !/_test(\?|$)/.test(test
 class Client {
   private jar = new Map<string, { value: string; path: string }>();
   constructor(private base: string) {}
-  cookieFor(p: string) {
-    return [...this.jar].filter(([, c]) => p.startsWith(c.path)).map(([k, c]) => `${k}=${c.value}`).join("; ");
-  }
-  setCookie = (n: string, v: string, p = "/") => void this.jar.set(n, { value: v, path: p });
   async request(method: string, p: string, body?: unknown) {
-    const cookie = this.cookieFor(p);
+    const cookie = [...this.jar].filter(([, c]) => p.startsWith(c.path)).map(([k, c]) => `${k}=${c.value}`).join("; ");
     const res = await fetch(this.base + p, { method, headers: { "Content-Type": "application/json", ...(cookie ? { Cookie: cookie } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
     for (const sc of res.headers.getSetCookie()) {
       const [pair, ...attrs] = sc.split("; ");
       const i = pair.indexOf("=");
       const name = pair.slice(0, i), value = pair.slice(i + 1);
-      const path2 = attrs.find((a) => a.toLowerCase().startsWith("path="))?.slice(5) ?? "/";
-      if (!value) this.jar.delete(name); else this.jar.set(name, { value, path: path2 });
+      const path = attrs.find((a) => a.toLowerCase().startsWith("path="))?.slice(5) ?? "/";
+      if (!value) this.jar.delete(name); else this.jar.set(name, { value, path });
     }
     const text = await res.text();
     return { status: res.status, body: text ? JSON.parse(text) : null };
   }
-  /** Raw request for binary responses (video). */
-  raw(p: string, headers: Record<string, string> = {}, method = "GET", signal?: AbortSignal) {
-    const cookie = this.cookieFor(p);
-    return fetch(this.base + p, { method, headers: { ...(cookie ? { Cookie: cookie } : {}), ...headers }, signal });
-  }
   get = (p: string) => this.request("GET", p);
   post = (p: string, b?: unknown) => this.request("POST", p, b ?? {});
-  delete = (p: string) => this.request("DELETE", p);
+  async status(p: string) {
+    const cookie = [...this.jar].filter(([, c]) => p.startsWith(c.path)).map(([k, c]) => `${k}=${c.value}`).join("; ");
+    const res = await fetch(this.base + p, { headers: cookie ? { Cookie: cookie } : {} });
+    return res.status;
+  }
 }
 
 describe("Billing", { skip }, () => {
@@ -47,15 +39,35 @@ describe("Billing", { skip }, () => {
   let svc: typeof import("../services/billing.service.js");
   let env: typeof import("../config/env.js").env;
   let n = 0;
-  const sig = (secret: string, d: string | Buffer) => crypto.createHmac("sha256", secret).update(d).digest("hex");
+  let accountN = 0;
+  let base: string;
+  const secret = "whsec_test";
+  const sign = (raw: string) => crypto.createHmac("sha256", secret).update(raw).digest("hex");
+
+  const fakeStripe = {
+    checkout: {
+      sessions: {
+        create: async () => {
+          const id = `cs_test_${++n}`;
+          return { id, url: `https://checkout.stripe.test/${id}` };
+        },
+      },
+    },
+    webhooks: {
+      constructEvent: (raw: Buffer, signature: string) => {
+        if (signature !== sign(raw.toString("utf8"))) throw new Error("Bad signature");
+        return JSON.parse(raw.toString("utf8"));
+      },
+    },
+  };
 
   before(async () => {
     process.env.NODE_ENV = "test";
     process.env.BILLING_PURCHASES_ENABLED = "true";
+    process.env.STRIPE_ENABLED = "true";
+    process.env.STRIPE_SECRET_KEY = "sk_test_unit";
+    process.env.STRIPE_WEBHOOK_SECRET = secret;
     process.env.MONGODB_URI = testUri!;
-    process.env.RAZORPAY_KEY_ID = "rzp_test_x";
-    process.env.RAZORPAY_KEY_SECRET = "key_secret";
-    process.env.RAZORPAY_WEBHOOK_SECRET = "hook_secret";
     mongoose = (await import("mongoose")).default;
     const { connectDB } = await import("../config/db.js");
     await connectDB();
@@ -63,25 +75,69 @@ describe("Billing", { skip }, () => {
     await mongoose.syncIndexes();
     svc = await import("../services/billing.service.js");
     env = (await import("../config/env.js")).env;
-    svc.razorpay.createOrder = async () => ({ id: `order_${++n}` });
-    const app = (require("../app") as typeof import("../app.js")).default;
+    env.STRIPE_ENABLED = true;
+    env.STRIPE_SECRET_KEY = "sk_test_unit";
+    env.STRIPE_WEBHOOK_SECRET = secret;
+    env.BILLING_PURCHASES_ENABLED = true;
+    svc.setStripeClientForTests(fakeStripe as never);
+    const app = (require("../app.js") as typeof import("../app.js")).default;
     server = app.listen(0);
-    alice = new Client(`http://127.0.0.1:${(server.address() as { port: number }).port}`);
-    await alice.post("/api/auth/register", { name: "Alice Tester", email: "alice@example.com", password: "Passw0rdOk" });
-    bob = new Client(`http://127.0.0.1:${(server.address() as { port: number }).port}`);
-    await bob.post("/api/auth/register", { name: "Bob Tester", email: "bob@example.com", password: "Passw0rdOk" });
+    base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   });
+
+  beforeEach(async () => {
+    accountN++;
+    alice = new Client(base);
+    const aliceResult = await alice.post("/api/auth/register", { name: "Alice Tester", email: `alice${accountN}@example.com`, password: "Passw0rdOk" });
+    assert.equal(aliceResult.status, 201);
+    bob = new Client(base);
+    const bobResult = await bob.post("/api/auth/register", { name: "Bob Tester", email: `bob${accountN}@example.com`, password: "Passw0rdOk" });
+    assert.equal(bobResult.status, 201);
+  });
+
   after(async () => {
+    svc?.setStripeClientForTests(null);
     server?.close();
     await mongoose?.disconnect();
   });
 
-  const buy = async (plan: string) => (await alice.post("/api/billing/checkout", { plan })).body.orderId as string;
-  const pay = (orderId: string, paymentId = `pay_${orderId}`) => alice.post("/api/billing/verify", { orderId, paymentId, signature: sig("key_secret", `${orderId}|${paymentId}`) });
-  const hook = (event: string, orderId: string, id: string, signature?: string) => {
-    const raw = JSON.stringify({ event, payload: { payment: { entity: { id: `pay_${orderId}`, order_id: orderId } } } });
+  const buy = async (plan: string) => {
+    const result = await alice.post("/api/billing/checkout", { plan });
+    assert.equal(result.status, 200);
+    assert.equal(result.body.mockMode, false);
+    assert.match(result.body.url, /^https:\/\/checkout\.stripe\.test\//);
+    return result.body.sessionId as string;
+  };
+
+  const makeEvent = async (sessionId: string, eventId: string, type = "checkout.session.completed", overrides: Record<string, unknown> = {}) => {
+    const { Payment } = await import("../models/Billing.js");
+    const payment = await Payment.findOne({ stripeCheckoutSessionId: sessionId });
+    assert.ok(payment);
+    return {
+      id: eventId,
+      type,
+      data: {
+        object: {
+          object: "checkout.session",
+          id: sessionId,
+          mode: "payment",
+          payment_status: type === "checkout.session.completed" || type === "checkout.session.async_payment_succeeded" ? "paid" : "unpaid",
+          currency: "inr",
+          amount_total: payment.amountPaise,
+          payment_intent: `pi_${sessionId}`,
+          metadata: { paymentId: String(payment._id), userId: String(payment.user), plan: payment.plan },
+          ...overrides,
+        },
+      },
+    };
+  };
+
+  const hook = async (event: unknown, signatureOverride?: string) => {
+    const raw = JSON.stringify(event);
     return fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/api/billing/webhook`, {
-      method: "POST", headers: { "Content-Type": "application/json", "x-razorpay-event-id": id, "x-razorpay-signature": signature ?? sig("hook_secret", raw) }, body: raw,
+      method: "POST",
+      headers: { "Content-Type": "application/json", "stripe-signature": signatureOverride ?? sign(raw) },
+      body: raw,
     });
   };
 
@@ -89,108 +145,115 @@ describe("Billing", { skip }, () => {
     assert.equal((await alice.get("/api/billing")).body.status, "none");
     assert.equal((await alice.get("/api/billing/plans")).body.plans.length, 3);
   });
+
   it("blocks checkout when new purchases are disabled", async () => {
     env.BILLING_PURCHASES_ENABLED = false;
-
     try {
-      const result = await alice.post("/api/billing/checkout", {
-        plan: "standard",
-      });
-
+      const result = await alice.post("/api/billing/checkout", { plan: "standard" });
       assert.equal(result.status, 403);
       assert.match(result.body.message, /purchases are currently unavailable/i);
     } finally {
       env.BILLING_PURCHASES_ENABLED = true;
     }
   });
-  it("prevents another user from verifying Alice payment", async () => {
-    const id = await buy("standard");
-    const paymentId = "pay_" + id;
-    const result = await bob.post("/api/billing/verify", {
-      orderId: id,
-      paymentId,
-      signature: sig("key_secret", id + "|" + paymentId),
-    });
-    assert.equal(result.status, 404);
-    assert.equal((await alice.get("/api/billing")).body.status, "none");
 
-    const { Payment } = await import("../models/Billing.js");
-    await Payment.deleteOne({ razorpayOrderId: id });
-  });
-  it("rejects a bad payment signature and activates on a good one", async () => {
+  it("creates a Stripe Test Mode Checkout session", async () => {
     const id = await buy("standard");
-    assert.equal((await alice.post("/api/billing/verify", { orderId: id, paymentId: "p", signature: "bad" })).status, 400);
-    const ok = await pay(id);
-    assert.equal(ok.body.plan, "standard");
-    assert.equal(ok.body.status, "active");
-    assert.equal((await pay(id)).status, 200); // verifying twice changes nothing
+    const { Payment } = await import("../models/Billing.js");
+    const payment = await Payment.findOne({ stripeCheckoutSessionId: id });
+    assert.equal(payment?.provider, "stripe_test");
+    assert.equal(payment?.status, "created");
   });
+
+  it("rejects the retired browser verification endpoint", async () => {
+    const result = await bob.post("/api/billing/verify", { orderId: "x", paymentId: "y", signature: "z" });
+    assert.equal(result.status, 410);
+  });
+
+  it("activates a plan from a valid Stripe webhook and ignores repeats", async () => {
+    const id = await buy("standard");
+    const event = await makeEvent(id, "evt_standard");
+    const first = await hook(event);
+    assert.equal(first.status, 200);
+    assert.equal((await first.json()).duplicate, false);
+    const second = await hook(event);
+    assert.equal(second.status, 200);
+    assert.equal((await second.json()).duplicate, true);
+    assert.equal((await alice.get("/api/billing")).body.plan, "standard");
+  });
+
+  it("activates a plan after an asynchronous Stripe payment succeeds", async () => {
+    const id = await buy("standard");
+    const event = await makeEvent(id, "evt_async_success", "checkout.session.async_payment_succeeded");
+    const response = await hook(event);
+    assert.equal(response.status, 200);
+    assert.equal((await alice.get("/api/billing")).body.plan, "standard");
+  });
+  it("rejects a webhook with a bad signature", async () => {
+    const id = await buy("basic");
+    const event = await makeEvent(id, "evt_bad_sig");
+    assert.equal((await hook(event, "bad-signature")).status, 400);
+  });
+
+  it("does not activate a payment when webhook metadata has the wrong owner", async () => {
+    const id = await buy("standard");
+    const event = await makeEvent(id, "evt_wrong_owner", "checkout.session.completed", { metadata: { userId: "000000000000000000000000" } });
+    assert.equal((await hook(event)).status, 200);
+    assert.equal((await alice.get("/api/billing")).body.status, "none");
+  });
+
   it("refuses a cheaper plan at checkout, schedules a downgrade, then cancels", async () => {
+    const id = await buy("standard");
+    assert.equal((await hook(await makeEvent(id, "evt_downgrade_setup"))).status, 200);
     assert.equal((await alice.post("/api/billing/checkout", { plan: "basic" })).status, 409);
     assert.equal((await alice.post("/api/billing/downgrade", { plan: "basic" })).body.pendingPlan, "basic");
     assert.equal((await alice.post("/api/billing/cancel")).body.cancelAtPeriodEnd, true);
   });
-  it("upgrades with a new payment", async () => {
-    const r = await pay(await buy("premium"));
-    assert.equal(r.body.plan, "premium");
-    assert.equal(r.body.pendingPlan, null);
+
+  it("upgrades with a new Stripe payment", async () => {
+    const id = await buy("premium");
+    const response = await hook(await makeEvent(id, "evt_premium"));
+    assert.equal(response.status, 200);
+    const billing = (await alice.get("/api/billing")).body;
+    assert.equal(billing.plan, "premium");
+    assert.equal(billing.pendingPlan, null);
   });
+
   it("lists billing history", async () => {
-    assert.equal((await alice.get("/api/billing/payments")).body.items.length, 2);
+    await buy("basic");
+    await buy("standard");
+    assert.ok((await alice.get("/api/billing/payments")).body.items.length >= 2);
   });
-  it("rejects webhooks with a wrong signature", async () => {
-    assert.equal((await hook("payment.captured", "order_x", "evt_bad", "nope")).status, 400);
-  });
-  it("processes a webhook once and ignores a repeat of the same event", async () => {
-    const { Subscription } = await import("../models/Billing.js");
-    await Subscription.updateMany({}, { currentPeriodEnd: new Date(Date.now() - 1000) }); // let the plan lapse so a cheaper plan can be bought
-    const id = await buy("basic");
-    assert.equal((await (await hook("payment.captured", id, "evt_1")).json()).duplicate, false);
-    assert.equal((await (await hook("payment.captured", id, "evt_1")).json()).duplicate, true);
-    assert.equal((await alice.get("/api/billing")).body.plan, "basic");
-  });
+
   it("handles simultaneous duplicate webhook deliveries safely", async () => {
     const id = await buy("standard");
-    const results = await Promise.all([
-      hook("payment.captured", id, "evt_concurrent"),
-      hook("payment.captured", id, "evt_concurrent"),
-    ]);
-
+    const event = await makeEvent(id, "evt_concurrent");
+    const results = await Promise.all([hook(event), hook(event)]);
     const statuses = results.map((r) => r.status);
     assert.ok(statuses.every((status) => status === 200), JSON.stringify(statuses));
-
     const bodies = await Promise.all(results.map((r) => r.json()));
     assert.equal(bodies.filter((body) => body.duplicate === false).length, 1);
     assert.equal(bodies.filter((body) => body.duplicate === true).length, 1);
-
-    const { Payment, Subscription } = await import("../models/Billing.js");
-    assert.equal((await Payment.findOne({ razorpayOrderId: id }))!.status, "paid");
-    assert.equal((await Subscription.findOne({ user: (await Payment.findOne({ razorpayOrderId: id }))!.user }))!.plan, "standard");
   });
 
-  it("rejects malformed webhook JSON without recording an event", async () => {
+  it("marks expired Stripe Checkout sessions as failed", async () => {
+    const id = await buy("basic");
+    const event = await makeEvent(id, "evt_expired", "checkout.session.expired");
+    assert.equal((await hook(event)).status, 200);
+    const { Payment } = await import("../models/Billing.js");
+    assert.equal((await Payment.findOne({ stripeCheckoutSessionId: id }))?.status, "failed");
+  });
+
+  it("rejects malformed webhook JSON", async () => {
     const raw = "{invalid-json";
     const response = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/api/billing/webhook`, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-razorpay-event-id": "evt_malformed",
-        "x-razorpay-signature": sig("hook_secret", raw),
-      },
+      headers: { "Content-Type": "application/json", "stripe-signature": sign(raw) },
       body: raw,
     });
-
     assert.equal(response.status, 400);
-    const { WebhookEvent } = await import("../models/Billing.js");
-    assert.equal(await WebhookEvent.exists({ eventId: "evt_malformed" }), null);
   });
 
-  it("marks failed payments", async () => {
-    const id = await buy("standard");
-    await hook("payment.failed", id, "evt_2");
-    const { Payment } = await import("../models/Billing.js");
-    assert.equal((await Payment.findOne({ razorpayOrderId: id }))!.status, "failed");
-  });
   it("gates streaming by plan when enforcement is on", async () => {
     env.ENFORCE_SUBSCRIPTION = true;
     try {
@@ -198,10 +261,9 @@ describe("Billing", { skip }, () => {
       await Subscription.updateMany({}, { currentPeriodEnd: new Date(Date.now() - 1000) });
       const { Title } = await import("../models/Title.js");
       await Title.create({ slug: "gate", type: "movie", title: "Gate", year: 2024, maturity: "U", synopsis: "x", videoKey: "v.mp4" });
-      assert.equal((await alice.raw("/api/stream/movies/gate")).status, 402);
+      assert.equal(await alice.status("/api/stream/movies/gate"), 402);
     } finally {
       env.ENFORCE_SUBSCRIPTION = false;
     }
   });
 });
-

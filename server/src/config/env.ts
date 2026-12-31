@@ -12,7 +12,6 @@ const schema = z.object({
   REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().positive().default(30),
   VIDEO_DIR: z.string().default("storage/videos"),
 
-  // Email providers
   MAILEROO_SENDING_KEY: z.string().optional(),
   SMTP_HOST: z.string().optional(),
   SMTP_PORT: z.string().optional(),
@@ -36,30 +35,44 @@ const schema = z.object({
   GROQ_API_KEY: z.string().optional(),
   GROQ_MODEL: z.string().default("llama-3.3-70b-versatile"),
 
-  RAZORPAY_KEY_ID: z.string().min(1).optional(),
-  RAZORPAY_KEY_SECRET: z.string().min(1).optional(),
-  RAZORPAY_WEBHOOK_SECRET: z.string().optional(),
+  // Stripe Test Mode only. Live secret keys are rejected.
+  STRIPE_SECRET_KEY: z.string().min(1).optional(),
+  STRIPE_WEBHOOK_SECRET: z.string().min(1).optional(),
+  STRIPE_ENABLED: z.enum(["true", "false"]).default("false").transform((v) => v === "true"),
 
   MOCK_PAYMENTS: z.enum(["true", "false"]).default("false").transform((v) => v === "true"),
   BILLING_PURCHASES_ENABLED: z.enum(["true", "false"]).default("false").transform((v) => v === "true"),
   ENFORCE_SUBSCRIPTION: z.enum(["true", "false"]).default("false").transform((v) => v === "true"),
 }).superRefine((value, ctx) => {
-  const hasKeyId = Boolean(value.RAZORPAY_KEY_ID);
-  const hasSecret = Boolean(value.RAZORPAY_KEY_SECRET);
-
-  if (hasKeyId !== hasSecret) {
+  if (value.STRIPE_SECRET_KEY && !value.STRIPE_SECRET_KEY.startsWith("sk_test_")) {
     ctx.addIssue({
       code: "custom",
-      message: "Both Razorpay Test API keys must be provided together",
-      path: ["RAZORPAY_KEY_SECRET"],
+      message: "Only Stripe Test Mode secret keys are allowed. Live keys are blocked.",
+      path: ["STRIPE_SECRET_KEY"],
     });
   }
 
-  if (hasKeyId && !value.RAZORPAY_KEY_ID!.startsWith("rzp_test_")) {
+  if (value.STRIPE_ENABLED && !value.STRIPE_SECRET_KEY) {
     ctx.addIssue({
       code: "custom",
-      message: "Only Razorpay Test Mode keys are allowed. Live keys are blocked.",
-      path: ["RAZORPAY_KEY_ID"],
+      message: "STRIPE_SECRET_KEY is required when Stripe is enabled",
+      path: ["STRIPE_SECRET_KEY"],
+    });
+  }
+
+  if (value.STRIPE_ENABLED && !value.STRIPE_WEBHOOK_SECRET) {
+    ctx.addIssue({
+      code: "custom",
+      message: "STRIPE_WEBHOOK_SECRET is required when Stripe is enabled",
+      path: ["STRIPE_WEBHOOK_SECRET"],
+    });
+  }
+
+  if (value.NODE_ENV === "production" && value.BILLING_PURCHASES_ENABLED) {
+    ctx.addIssue({
+      code: "custom",
+      message: "Production plan purchases must remain disabled",
+      path: ["BILLING_PURCHASES_ENABLED"],
     });
   }
 });

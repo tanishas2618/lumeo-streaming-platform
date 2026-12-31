@@ -29,10 +29,10 @@ export async function stats() {
   const day = (f: string) => ({ $dateToString: { format: "%Y-%m-%d", date: f } });
   const [users, titles, activeSubs, paid, failed, plays, revenueByDay, popular, plans, logins] = await Promise.all([
     User.countDocuments(), Title.countDocuments(), Subscription.countDocuments({ currentPeriodEnd: { $gt: new Date() } }),
-    Payment.aggregate([{ $match: { status: "paid", razorpayOrderId: { $not: /^mock_order_/ } } }, { $group: { _id: null, total: { $sum: "$amountPaise" }, n: { $sum: 1 }, last30: { $sum: { $cond: [{ $gte: ["$createdAt", since] }, "$amountPaise", 0] } } } }]),
+    Payment.aggregate([{ $match: { status: "paid", provider: { $nin: ["mock", "stripe_test"] } } }, { $group: { _id: null, total: { $sum: "$amountPaise" }, n: { $sum: 1 }, last30: { $sum: { $cond: [{ $gte: ["$createdAt", since] }, "$amountPaise", 0] } } } }]),
     Payment.countDocuments({ status: "failed" }),
     WatchProgress.aggregate([{ $match: { updatedAt: { $gte: since } } }, { $group: { _id: day("$updatedAt"), n: { $sum: 1 } } }, { $sort: { _id: 1 } }]),
-    Payment.aggregate([{ $match: { status: "paid", razorpayOrderId: { $not: /^mock_order_/ }, createdAt: { $gte: since } } }, { $group: { _id: day("$createdAt"), paise: { $sum: "$amountPaise" } } }, { $sort: { _id: 1 } }]),
+    Payment.aggregate([{ $match: { status: "paid", provider: { $nin: ["mock", "stripe_test"] }, createdAt: { $gte: since } } }, { $group: { _id: day("$createdAt"), paise: { $sum: "$amountPaise" } } }, { $sort: { _id: 1 } }]),
     WatchProgress.aggregate([{ $group: { _id: { t: "$title", p: "$profile" } } }, { $group: { _id: "$_id.t", viewers: { $sum: 1 } } }, { $sort: { viewers: -1 } }, { $limit: 5 }, { $lookup: { from: "titles", localField: "_id", foreignField: "_id", as: "t" } }, { $project: { viewers: 1, title: { $arrayElemAt: ["$t.title", 0] } } }]),
     Subscription.aggregate([{ $match: { currentPeriodEnd: { $gt: new Date() } } }, { $group: { _id: "$plan", n: { $sum: 1 } } }]),
     LoginEvent.aggregate([{ $match: { createdAt: { $gte: since } } }, { $group: { _id: { ok: "$success", day: day("$createdAt") }, n: { $sum: 1 } } }, { $sort: { "_id.day": 1 } }]),
@@ -102,7 +102,7 @@ const cell = (v: unknown) => {
 export async function exportCsv(a: Actor, kind: "users" | "payments" | "titles" | "logins") {
   const src = {
     users: { rows: await User.find().sort({ createdAt: -1 }).limit(10000), cols: ["name", "email", "role", "createdAt"] },
-    payments: { rows: await Payment.find().sort({ createdAt: -1 }).limit(10000), cols: ["razorpayOrderId", "plan", "amountPaise", "status", "createdAt"] },
+    payments: { rows: await Payment.find().sort({ createdAt: -1 }).limit(10000), cols: ["provider", "razorpayOrderId", "stripeCheckoutSessionId", "stripePaymentIntentId", "plan", "amountPaise", "status", "createdAt"] },
     titles: { rows: await Title.find().sort({ createdAt: -1 }).limit(10000), cols: ["slug", "title", "type", "year", "maturity", "published"] },
     logins: { rows: await LoginEvent.find().sort({ createdAt: -1 }).limit(10000), cols: ["email", "success", "suspicious", "reason", "ip", "createdAt"] },
   }[kind];
@@ -113,18 +113,15 @@ export async function exportCsv(a: Actor, kind: "users" | "payments" | "titles" 
     const row = r as unknown as Record<string, unknown>;
     const isMock =
       kind === "payments" &&
-      String(row.razorpayOrderId ?? "").startsWith("mock_order_");
+      (row.provider === "mock" ||
+        String(row.razorpayOrderId ?? "").startsWith("mock_order_"));
 
     return src.cols
       .map((c) => {
-        if (isMock && c === "razorpayOrderId") {
-          return cell("Mock checkout");
-        }
-
-        if (isMock && c === "status") {
-          return cell("Simulated (Mock)");
-        }
-
+        if (isMock && c === "razorpayOrderId") return cell("Mock checkout");
+        if (isMock && c === "provider") return cell("mock");
+        if (isMock && c === "status") return cell("Simulated (Mock)");
+        if (c === "provider" && !row.provider) return cell("razorpay_legacy");
         return cell(row[c]);
       })
       .join(",");
