@@ -1,6 +1,6 @@
 import mongoose from "mongoose";
 import crypto from "node:crypto";
-import Stripe from "stripe";
+import Razorpay from "razorpay";
 import { env } from "../config/env";
 import { Payment, Subscription, WebhookEvent } from "../models/Billing";
 import { Session } from "../models/Session";
@@ -9,21 +9,41 @@ import { AppError } from "../utils/AppError";
 import { sendMail } from "./mailer";
 import { PERIOD_DAYS, PLANS, type PlanId } from "./plans";
 
-let stripeTestClient: Stripe | null = null;
+/** The only two Razorpay calls the app makes. Tests replace them. */
+export type RazorpayClient = {
+  orders: { create(input: { amount: number; currency: string; receipt: string; notes: Record<string, string> }): Promise<{ id: string }> };
+  payments: { fetch(paymentId: string): Promise<{ id: string; order_id?: string | null; status: string; amount: number | string; currency: string }> };
+};
 
-export function setStripeClientForTests(client: Stripe | null) {
-  stripeTestClient = client;
+let razorpayTestClient: RazorpayClient | null = null;
+
+export function setRazorpayClientForTests(client: RazorpayClient | null) {
+  razorpayTestClient = client;
 }
 
-function getStripe(): Stripe {
-  if (stripeTestClient) return stripeTestClient;
-  if (!env.STRIPE_ENABLED || !env.STRIPE_SECRET_KEY) {
-    throw new AppError(503, "Stripe Test Mode is not configured");
-  }
-  if (!env.STRIPE_SECRET_KEY.startsWith("sk_test_")) {
-    throw new AppError(503, "Only Stripe Test Mode is permitted");
-  }
-  return new Stripe(env.STRIPE_SECRET_KEY);
+function razorpayKeys() {
+  const { RAZORPAY_KEY_ID: keyId, RAZORPAY_KEY_SECRET: keySecret } = env;
+  if (!keyId || !keySecret) throw new AppError(503, "Razorpay Test Mode is not configured");
+  if (!keyId.startsWith("rzp_test_")) throw new AppError(503, "Only Razorpay Test Mode is permitted");
+  return { keyId, keySecret };
+}
+
+function getRazorpay(): RazorpayClient {
+  const { keyId, keySecret } = razorpayKeys();
+  return razorpayTestClient ?? (new Razorpay({ key_id: keyId, key_secret: keySecret }) as unknown as RazorpayClient);
+}
+
+/** Constant-time check of a hex HMAC-SHA256 signature. */
+function validSignature(data: string | Buffer, signature: string, secret: string) {
+  const expected = Buffer.from(crypto.createHmac("sha256", secret).update(data).digest("hex"));
+  const received = Buffer.from(signature);
+  return received.length === expected.length && crypto.timingSafeEqual(received, expected);
+}
+
+/** Error code only: provider errors can carry request details that must not be logged. */
+function logProviderError(action: string, err: unknown) {
+  const e = err as { statusCode?: number; error?: { code?: string } };
+  console.error(`Razorpay ${action} failed:`, e?.statusCode ?? "", e?.error?.code ?? "unknown");
 }
 
 export async function getBilling(userId: string) {
@@ -39,6 +59,20 @@ export async function getBilling(userId: string) {
     pendingPlan: sub.pendingPlan ?? null,
     limits: PLANS[sub.plan as PlanId],
   };
+}
+
+/**
+ * What the success page asks. The answer comes only from our database, which changes
+ * only after the server has verified the payment with Razorpay.
+ */
+export async function checkoutStatus(userId: string, orderId: string) {
+  const payment = await Payment.findOne({ user: userId, razorpayOrderId: orderId, provider: "razorpay_test" });
+  if (!payment) throw new AppError(404, "Checkout not found");
+  const billing = await getBilling(userId);
+  const plan = payment.plan;
+  if (payment.status === "failed") return { state: "failed" as const, plan };
+  if (payment.status === "paid" && billing.status === "active") return { state: "active" as const, plan, currentPeriodEnd: billing.currentPeriodEnd };
+  return { state: "pending" as const, plan };
 }
 
 export async function createCheckout(userId: string, plan: PlanId) {
@@ -75,80 +109,52 @@ export async function createCheckout(userId: string, plan: PlanId) {
     };
   }
 
-  const stripe = getStripe();
+  const razorpay = getRazorpay();
+  const { keyId } = razorpayKeys();
 
   const payment = await Payment.create({
     user: userId,
     plan,
     amountPaise,
-    provider: "stripe_test",
+    provider: "razorpay_test",
   });
 
   try {
-    const checkout = await stripe.checkout.sessions.create({
-      mode: "payment",
-      client_reference_id: String(payment._id),
-      line_items: [
-        {
-          quantity: 1,
-          price_data: {
-            currency: "inr",
-            unit_amount: amountPaise,
-            product_data: {
-              name: `Lumeo ${PLANS[plan].name} Plan`,
-            },
-          },
-        },
-      ],
-      metadata: {
-        paymentId: String(payment._id),
-        userId,
-        plan,
-      },
-      success_url: `${env.CLIENT_URL}/billing?checkout=success`,
-      cancel_url: `${env.CLIENT_URL}/billing?checkout=cancelled`,
+    const order = await razorpay.orders.create({
+      amount: amountPaise,
+      currency: "INR",
+      receipt: String(payment._id),
+      notes: { userId, plan },
     });
 
-    if (!checkout.url) throw new Error("Stripe did not return a checkout URL");
+    await Payment.updateOne({ _id: payment._id }, { razorpayOrderId: order.id });
 
-    await Payment.updateOne(
-      { _id: payment._id },
-      { stripeCheckoutSessionId: checkout.id },
-    );
-
-    return {
-      url: checkout.url,
-      sessionId: checkout.id,
-      amountPaise,
-      currency: "INR",
-      plan,
-      mockMode: false,
-    };
-  } catch {
-    await Payment.updateOne(
-      { _id: payment._id, status: "created" },
-      { status: "failed" },
-    );
-    throw new AppError(502, "Could not start Stripe Checkout");
+    // The key ID is public by design; the key secret never leaves the server.
+    return { orderId: order.id, keyId, amountPaise, currency: "INR", plan, mockMode: false };
+  } catch (err) {
+    logProviderError("order creation", err);
+    await Payment.updateOne({ _id: payment._id, status: "created" }, { status: "failed" });
+    throw new AppError(502, "Could not start Razorpay Checkout");
   }
 }
 
 async function applyPaid(
   filter: Record<string, unknown>,
   paymentReference: string,
-  providerField: "stripePaymentIntentId" | "razorpayPaymentId",
+  /** Recorded in the same transaction, so an event is marked handled only if its work commits. */
+  eventId?: string,
 ) {
   const session = await mongoose.startSession();
   let result: { payment: any; end: Date; user: any } | null = null;
 
   try {
     await session.withTransaction(async () => {
+      result = null;
+      if (eventId) await WebhookEvent.create([{ eventId }], { session });
+
       const payment = await Payment.findOneAndUpdate(
         { ...filter, status: { $ne: "paid" } },
-        {
-          status: "paid",
-          [providerField]: paymentReference,
-        },
+        { status: "paid", razorpayPaymentId: paymentReference },
         { returnDocument: "after", session },
       );
 
@@ -227,160 +233,109 @@ export async function completeMockPayment(
   await applyPaid(
     { _id: payment._id, user: userId, provider: "mock" },
     `mock_pay_${crypto.randomUUID()}`,
-    "razorpayPaymentId",
   );
 
   return getBilling(userId);
 }
 
-/** Legacy browser signature verification is intentionally disabled. */
-export async function verifyPayment(
-  _userId: string,
-  _input: { orderId: string; paymentId: string; signature: string },
+/**
+ * The single route to activation for Razorpay. A signature alone is not enough: the
+ * payment is read back with the Test Mode key (which cannot see live payments) and must
+ * be captured for exactly this order, amount and currency.
+ */
+async function confirmPayment(
+  payment: { _id: unknown; amountPaise: number; razorpayOrderId?: string | null },
+  paymentId: string,
+  eventId?: string,
 ) {
-  throw new AppError(410, "Browser payment verification is no longer supported. Use Stripe Checkout.");
+  let remote;
+  try {
+    remote = await getRazorpay().payments.fetch(paymentId);
+  } catch (err) {
+    logProviderError("payment lookup", err);
+    throw new AppError(502, "Could not confirm the payment with Razorpay yet");
+  }
+
+  if (
+    remote.id !== paymentId ||
+    remote.order_id !== payment.razorpayOrderId ||
+    Number(remote.amount) !== payment.amountPaise ||
+    remote.currency !== "INR"
+  ) {
+    throw new AppError(400, "Payment does not match this order");
+  }
+
+  // "authorized" means not captured yet: wait for the payment.captured webhook.
+  if (remote.status !== "captured") return false;
+
+  await applyPaid({ _id: payment._id, provider: "razorpay_test" }, paymentId, eventId);
+  return true;
 }
 
-export async function handleWebhook(
-  raw: Buffer,
-  signature: string | undefined,
-  _legacyEventId?: string,
+/** Called by the browser after Razorpay Checkout closes successfully. */
+export async function verifyPayment(
+  userId: string,
+  input: { orderId: string; paymentId: string; signature: string },
 ) {
-  if (!env.STRIPE_WEBHOOK_SECRET) {
-    throw new AppError(503, "Stripe webhook is not configured");
+  const { keySecret } = razorpayKeys();
+  const payment = await Payment.findOne({ user: userId, razorpayOrderId: input.orderId, provider: "razorpay_test" });
+  if (!payment) throw new AppError(404, "Checkout not found");
+
+  if (!validSignature(`${payment.razorpayOrderId}|${input.paymentId}`, input.signature, keySecret)) {
+    throw new AppError(400, "Invalid payment signature");
   }
 
-  if (!signature) throw new AppError(400, "Missing Stripe signature");
+  if (payment.status !== "paid") await confirmPayment(payment, input.paymentId);
+  return checkoutStatus(userId, input.orderId);
+}
 
-  let event: Stripe.Event;
+type WebhookBody = {
+  event?: string;
+  payload?: { payment?: { entity?: { id?: string; order_id?: string } } };
+};
+
+export async function handleWebhook(raw: Buffer, signature: string | undefined, eventHeader?: string) {
+  if (!env.RAZORPAY_WEBHOOK_SECRET) throw new AppError(503, "Razorpay webhook is not configured");
+  if (!signature) throw new AppError(400, "Missing Razorpay signature");
+  if (!Buffer.isBuffer(raw) || !validSignature(raw, signature, env.RAZORPAY_WEBHOOK_SECRET)) {
+    throw new AppError(400, "Invalid Razorpay webhook signature");
+  }
+
+  let body: WebhookBody;
   try {
-    event = getStripe().webhooks.constructEvent(
-      raw,
-      signature,
-      env.STRIPE_WEBHOOK_SECRET,
-    );
+    body = JSON.parse(raw.toString("utf8"));
   } catch {
-    throw new AppError(400, "Invalid Stripe webhook signature");
+    throw new AppError(400, "Invalid webhook body");
   }
 
-  const sessionObject = event.data.object;
-  const session =
-    sessionObject.object === "checkout.session"
-      ? (sessionObject as Stripe.Checkout.Session)
-      : null;
+  const entity = body?.payload?.payment?.entity;
+  const paid = body?.event === "payment.captured" || body?.event === "order.paid";
+  const failed = body?.event === "payment.failed";
+  if ((!paid && !failed) || !entity?.id || typeof entity.order_id !== "string") return { duplicate: false, ignored: true };
 
-  if (!session) return { duplicate: false, ignored: true };
+  // Only orders this server created with a test key are ever touched.
+  const payment = await Payment.findOne({ razorpayOrderId: entity.order_id, provider: "razorpay_test" });
+  if (!payment) return { duplicate: false, ignored: true };
 
-  const dbSession = await mongoose.startSession();
-  let paidResult: { payment: any; end: Date; user: any } | null = null;
+  const eventId = `rzp:${eventHeader || crypto.createHash("sha256").update(raw).digest("hex")}`;
+  if (await WebhookEvent.exists({ eventId })) return { duplicate: true };
 
   try {
-    await dbSession.withTransaction(async () => {
-      paidResult = null;
-
-      await WebhookEvent.create([{ eventId: event.id }], {
-        session: dbSession,
-      });
-
-      if (event.type === "checkout.session.completed" || event.type === "checkout.session.async_payment_succeeded") {
-        const paymentId = session.metadata?.paymentId;
-        const userId = session.metadata?.userId;
-        const plan = session.metadata?.plan;
-
-        if (
-          session.mode !== "payment" ||
-          session.payment_status !== "paid" ||
-          !paymentId ||
-          !userId ||
-          !plan ||
-          session.currency !== "inr"
-        ) {
-          return;
-        }
-
-        const payment = await Payment.findOne({
-          _id: paymentId,
-          user: userId,
-          plan,
-          provider: "stripe_test",
-          stripeCheckoutSessionId: session.id,
-          amountPaise: session.amount_total,
-          status: { $ne: "paid" },
-        }).session(dbSession);
-
-        if (!payment) return;
-
-        const updated = await Payment.findOneAndUpdate(
-          { _id: payment._id, status: { $ne: "paid" } },
-          {
-            status: "paid",
-            stripePaymentIntentId:
-              typeof session.payment_intent === "string"
-                ? session.payment_intent
-                : session.payment_intent?.id,
-          },
-          { returnDocument: "after", session: dbSession },
-        );
-
-        if (!updated) return;
-
-        const end = new Date(Date.now() + PERIOD_DAYS * 86_400_000);
-
-        await Subscription.findOneAndUpdate(
-          { user: updated.user },
-          {
-            plan: updated.plan,
-            currentPeriodEnd: end,
-            cancelAtPeriodEnd: false,
-            $unset: { pendingPlan: 1 },
-          },
-          { upsert: true, session: dbSession },
-        );
-
-        const user = await User.findById(updated.user).session(dbSession);
-        paidResult = { payment: updated, end, user };
-      }
-
-      if (
-        event.type === "checkout.session.expired" ||
-        event.type === "checkout.session.async_payment_failed"
-      ) {
-        await Payment.updateOne(
-          {
-            stripeCheckoutSessionId: session.id,
-            provider: "stripe_test",
-            status: "created",
-          },
-          { status: "failed" },
-          { session: dbSession },
-        );
-      }
-    });
-  } catch (err) {
-    if ((err as { code?: number }).code === 11000) {
-      return { duplicate: true };
+    // A failed attempt can be followed by a successful retry on the same order,
+    // so "failed" never blocks a later capture, and never overrides "paid".
+    if (failed) {
+      await Payment.updateOne({ _id: payment._id, status: "created" }, { status: "failed" });
+      await WebhookEvent.create({ eventId });
+    } else if (payment.status === "paid") {
+      await WebhookEvent.create({ eventId });
+    } else if (!(await confirmPayment(payment, entity.id, eventId))) {
+      // Not recorded, so Razorpay's retry is processed.
+      throw new AppError(409, "Payment is not captured yet");
     }
+  } catch (err) {
+    const e = err as { code?: number; keyPattern?: { eventId?: number } };
+    if (e.code === 11000 && e.keyPattern?.eventId) return { duplicate: true };
     throw err;
-  } finally {
-    await dbSession.endSession();
-  }
-
-  const completed = paidResult as {
-    payment: any;
-    end: Date;
-    user: any;
-  } | null;
-
-  if (completed?.user) {
-    await sendMail({
-      to: completed.user.email,
-      subject: "Your Lumeo payment was received",
-      text: `Hi ${completed.user.name},
-
-We received ₹${completed.payment.amountPaise / 100} for the ${PLANS[completed.payment.plan as PlanId].name} plan. It is active until ${completed.end.toDateString()}.
-
-The Lumeo team`,
-    });
   }
 
   return { duplicate: false };

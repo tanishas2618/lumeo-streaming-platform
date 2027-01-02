@@ -5,7 +5,8 @@ import { z } from "zod";
 const schema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().default(5000),
-  CLIENT_URL: z.string().url(),
+  // Used for CORS and email links, so a trailing slash is removed.
+  CLIENT_URL: z.string().url().transform((v) => v.replace(/\/+$/, "")),
   MONGODB_URI: z.string().min(1, "MONGODB_URI is required"),
   ACCESS_TOKEN_SECRET: z.string().min(32, "ACCESS_TOKEN_SECRET must be at least 32 characters"),
   ACCESS_TOKEN_TTL_MIN: z.coerce.number().int().positive().default(15),
@@ -35,46 +36,34 @@ const schema = z.object({
   GROQ_API_KEY: z.string().optional(),
   GROQ_MODEL: z.string().default("llama-3.3-70b-versatile"),
 
-  // Stripe Test Mode only. Live secret keys are rejected.
-  STRIPE_SECRET_KEY: z.string().min(1).optional(),
-  STRIPE_WEBHOOK_SECRET: z.string().min(1).optional(),
-  STRIPE_ENABLED: z.enum(["true", "false"]).default("false").transform((v) => v === "true"),
+  // Razorpay Test Mode only. Empty values count as missing.
+  RAZORPAY_KEY_ID: z.string().trim().transform((v) => v || undefined).optional(),
+  RAZORPAY_KEY_SECRET: z.string().trim().transform((v) => v || undefined).optional(),
+  RAZORPAY_WEBHOOK_SECRET: z.string().trim().transform((v) => v || undefined).optional(),
 
   MOCK_PAYMENTS: z.enum(["true", "false"]).default("false").transform((v) => v === "true"),
-  BILLING_PURCHASES_ENABLED: z.enum(["true", "false"]).default("false").transform((v) => v === "true"),
-  ENFORCE_SUBSCRIPTION: z.enum(["true", "false"]).default("false").transform((v) => v === "true"),
+  // In production, purchases stay off until this is explicitly "true".
+  BILLING_PURCHASES_ENABLED: z.enum(["true", "false"]).default(process.env.NODE_ENV === "production" ? "false" : "true").transform((v) => v === "true"),
+  // On by default. Tests turn it off unless they are testing access control.
+  ENFORCE_SUBSCRIPTION: z.enum(["true", "false"]).default(process.env.NODE_ENV === "test" ? "false" : "true").transform((v) => v === "true"),
 }).superRefine((value, ctx) => {
-  if (value.STRIPE_SECRET_KEY && !value.STRIPE_SECRET_KEY.startsWith("sk_test_")) {
-    ctx.addIssue({
-      code: "custom",
-      message: "Only Stripe Test Mode secret keys are allowed. Live keys are blocked.",
-      path: ["STRIPE_SECRET_KEY"],
-    });
-  }
+  const check = (ok: unknown, path: string, message: string) => {
+    if (!ok) ctx.addIssue({ code: "custom", message, path: [path] });
+  };
+  const production = value.NODE_ENV === "production";
 
-  if (value.STRIPE_ENABLED && !value.STRIPE_SECRET_KEY) {
-    ctx.addIssue({
-      code: "custom",
-      message: "STRIPE_SECRET_KEY is required when Stripe is enabled",
-      path: ["STRIPE_SECRET_KEY"],
-    });
-  }
+  check(!value.RAZORPAY_KEY_ID || /^rzp_test_[A-Za-z0-9]+$/.test(value.RAZORPAY_KEY_ID), "RAZORPAY_KEY_ID", "Only Razorpay Test Mode keys (rzp_test_...) are allowed. Live keys are blocked.");
+  check(!value.RAZORPAY_WEBHOOK_SECRET || value.RAZORPAY_WEBHOOK_SECRET !== value.RAZORPAY_KEY_SECRET, "RAZORPAY_WEBHOOK_SECRET", "RAZORPAY_WEBHOOK_SECRET must be different from RAZORPAY_KEY_SECRET");
 
-  if (value.STRIPE_ENABLED && !value.STRIPE_WEBHOOK_SECRET) {
-    ctx.addIssue({
-      code: "custom",
-      message: "STRIPE_WEBHOOK_SECRET is required when Stripe is enabled",
-      path: ["STRIPE_WEBHOOK_SECRET"],
-    });
-  }
+  if (!production) return;
 
-  if (value.NODE_ENV === "production" && value.BILLING_PURCHASES_ENABLED) {
-    ctx.addIssue({
-      code: "custom",
-      message: "Production plan purchases must remain disabled",
-      path: ["BILLING_PURCHASES_ENABLED"],
-    });
+  if (value.BILLING_PURCHASES_ENABLED) {
+    for (const name of ["RAZORPAY_KEY_ID", "RAZORPAY_KEY_SECRET", "RAZORPAY_WEBHOOK_SECRET"] as const) {
+      check(value[name], name, `${name} is required while plan purchases are enabled`);
+    }
   }
+  check(value.ENFORCE_SUBSCRIPTION, "ENFORCE_SUBSCRIPTION", "ENFORCE_SUBSCRIPTION must be true in production");
+  check(!value.MOCK_PAYMENTS, "MOCK_PAYMENTS", "MOCK_PAYMENTS must not be true in production");
 });
 
 const parsed = schema.safeParse(process.env);

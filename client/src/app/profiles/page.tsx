@@ -7,6 +7,7 @@ import { useAuth } from "@/components/auth/AuthProvider";
 import { Logo } from "@/components/layout/Logo";
 import { Button } from "@/components/ui/Button";
 import { ApiError } from "@/lib/api";
+import { nextPath } from "@/lib/redirect";
 import { profilesApi } from "@/lib/profiles-api";
 import type { Profile } from "@/lib/types";
 
@@ -45,7 +46,7 @@ function ProfilePicker() {
 
     try {
       await selectProfile(profile.id);
-      router.push("/browse");
+      router.push(nextPath() ?? "/browse");
     } catch (err) {
       if (err instanceof ApiError && err.status === 403) {
         setPendingProfile(profile);
@@ -73,7 +74,7 @@ function ProfilePicker() {
 
     try {
       await selectProfile(pendingProfile.id, pin);
-      router.push("/browse");
+      router.push(nextPath() ?? "/browse");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not verify the Parent PIN.");
     } finally {

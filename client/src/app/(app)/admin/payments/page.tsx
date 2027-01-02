@@ -13,6 +13,7 @@ const cols: Col[] = [
       const provider = String(r.provider ?? "razorpay_legacy");
       if (provider === "mock") return "Mock";
       if (provider === "stripe_test") return "Stripe Test Mode";
+      if (provider === "razorpay_test") return "Razorpay Test Mode";
       return "Razorpay (Legacy)";
     },
   },

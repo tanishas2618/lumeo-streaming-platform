@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import Image from "next/image";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { FileUpload } from "@/components/admin/FileUpload";
@@ -73,7 +74,7 @@ export default function EditTitle() {
   };
 
   if (failed) return <p className="text-danger">Could not load this title.</p>;
-  if (!t) return <p className="text-ink-muted">LoadingÃ¢â‚¬Â¦</p>;
+  if (!t) return <p className="text-ink-muted">Loading…</p>;
 
   const save = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -91,7 +92,7 @@ export default function EditTitle() {
   return (
     <div className="space-y-8">
       <div className="flex items-center gap-3">
-        <Link href="/admin/titles" className="text-sm text-accent underline">Ã¢â€ Â Titles</Link>
+        <Link href="/admin/titles" className="text-sm text-accent underline">← Titles</Link>
         <h1 className="font-display text-2xl font-semibold">{t.title}</h1>
       </div>
 
@@ -113,7 +114,7 @@ export default function EditTitle() {
   <div className="space-y-3">
     <h3 className="text-sm font-semibold">Poster Preview</h3>
     {t.posterUrl ? (
-      <img src={t.posterUrl} alt={`${t.title} poster`} className="w-40 rounded-lg border border-line object-cover" />
+      <Image src={t.posterUrl} alt={`${t.title} poster`} width={160} height={240} unoptimized className="w-40 rounded-lg border border-line object-cover" />
     ) : (
       <div className="flex aspect-[2/3] w-40 items-center justify-center rounded-lg border border-dashed border-line text-sm text-ink-muted">No poster uploaded</div>
     )}
@@ -123,7 +124,7 @@ export default function EditTitle() {
   <div className="space-y-3">
     <h3 className="text-sm font-semibold">Backdrop Preview</h3>
     {t.backdropUrl ? (
-      <img src={t.backdropUrl} alt={`${t.title} backdrop`} className="aspect-video w-full rounded-lg border border-line object-cover" />
+      <Image src={t.backdropUrl} alt={`${t.title} backdrop`} width={1280} height={720} unoptimized className="aspect-video w-full rounded-lg border border-line object-cover" />
     ) : (
       <div className="flex aspect-video w-full items-center justify-center rounded-lg border border-dashed border-line text-sm text-ink-muted">No backdrop uploaded</div>
     )}
@@ -150,7 +151,7 @@ export default function EditTitle() {
                 const ep = asEp(raw);
                 return (
                   <div key={ep.id} className="grid items-end gap-2 border-t border-line pt-3 md:grid-cols-2">
-                    <p className="text-sm"><b>E{ep.number}</b> {ep.name} <span className="text-ink-muted">Ã‚Â· intro {ep.introStart ?? "Ã¢â‚¬â€œ"}s to {ep.introEnd ?? "Ã¢â‚¬â€œ"}s</span></p>
+                    <p className="text-sm"><b>E{ep.number}</b> {ep.name} <span className="text-ink-muted">· intro {ep.introStart ?? "Ã¢â‚¬â€œ"}s to {ep.introEnd ?? "Ã¢â‚¬â€œ"}s</span></p>
                     <div className="flex justify-end"><Button size="sm" variant="danger" onClick={() => setDel({ kind: "episode", id: ep.id, label: `Episode ${ep.number}, ${ep.name}` })}>Delete</Button></div>
                     <FileUpload label="Video" path={`/api/admin/episodes/${ep.id}/video`} accept="video/mp4,video/webm" done={ep.hasVideo ? "uploaded" : null} onUploaded={() => void load()} />
                   </div>

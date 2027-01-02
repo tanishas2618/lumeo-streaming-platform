@@ -17,18 +17,22 @@ export type Billing = {
   pendingPlan?: string | null;
 };
 
+export type CheckoutStatus =
+  | { state: "pending" | "failed"; plan: string }
+  | { state: "active"; plan: string; currentPeriodEnd?: string };
+
 export type PaymentRow = {
   id: string;
   plan: string;
   amountPaise: number;
   status: "created" | "paid" | "failed";
   createdAt: string;
+  provider?: string;
 };
 
 export type Checkout = {
-  url?: string;
-  sessionId?: string;
-  orderId?: string;
+  orderId: string;
+  keyId?: string;
   amountPaise: number;
   currency: string;
   plan: string;
@@ -46,6 +50,8 @@ export const billingApi = {
   get: () => apiFetch<Billing>("/api/billing"),
   payments: () => apiFetch<{ items: PaymentRow[] }>("/api/billing/payments").then((r) => r.items),
   checkout: (plan: string) => post<Checkout>("/checkout", { plan }),
+  verify: (input: { orderId: string; paymentId: string; signature: string }) => post<CheckoutStatus>("/verify", input),
+  checkoutStatus: (orderId: string) => apiFetch<CheckoutStatus>(`/api/billing/checkout-status?orderId=${encodeURIComponent(orderId)}`),
   mockComplete: (orderId: string, outcome: "success" | "failure") =>
     post<Billing>("/mock-complete", { orderId, outcome }),
   downgrade: (plan: string) => post<Billing>("/downgrade", { plan }),

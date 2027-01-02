@@ -22,14 +22,14 @@ const paymentSchema = new Schema(
     plan: { type: String, enum: planEnum, required: true },
     amountPaise: { type: Number, required: true },
 
-    // Legacy Razorpay fields retained for historical payment records.
+    // Razorpay order and payment references (also used by older records).
     razorpayOrderId: { type: String, sparse: true, unique: true },
     razorpayPaymentId: { type: String },
 
-    // New Stripe Test Mode fields.
+    // Stripe fields, kept so earlier Stripe test payments stay readable.
     provider: {
       type: String,
-      enum: ["mock", "stripe_test", "razorpay_legacy"],
+      enum: ["mock", "stripe_test", "razorpay_test", "razorpay_legacy"],
       default: "razorpay_legacy",
     },
     stripeCheckoutSessionId: { type: String, sparse: true, unique: true },

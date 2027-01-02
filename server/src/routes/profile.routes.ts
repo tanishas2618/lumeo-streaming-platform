@@ -1,6 +1,7 @@
 ﻿import { Router } from "express";
 import * as ctrl from "../controllers/profile.controller";
 import { requireAuth } from "../middleware/auth";
+import { requireSubscription } from "../middleware/subscription";
 import { parentPinLimiter } from "../middleware/rateLimit";
 import { validateBody } from "../middleware/validate";
 import {
@@ -12,7 +13,7 @@ import {
 
 const router = Router();
 
-router.use(requireAuth);
+router.use(requireAuth, requireSubscription);
 
 router.get("/", ctrl.list);
 router.post("/", validateBody(createProfileBody), ctrl.create);

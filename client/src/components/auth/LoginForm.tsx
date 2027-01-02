@@ -1,7 +1,6 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Field } from "@/components/ui/Field";
@@ -10,7 +9,6 @@ import { ApiError } from "@/lib/api";
 import { loginSchema, fieldErrors } from "@/lib/validation";
 
 export function LoginForm() {
-  const router = useRouter();
   const { login } = useAuth();
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState("");
@@ -25,7 +23,6 @@ export function LoginForm() {
     setLoading(true);
     try {
       await login(parsed.data.email, parsed.data.password);
-      router.push("/profiles");
     } catch (err) {
       if (err instanceof ApiError && err.details) setErrors(err.details);
       setFormError(err instanceof Error ? err.message : "Sign in failed.");

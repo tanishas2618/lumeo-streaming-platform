@@ -21,16 +21,20 @@ export default function AdminDashboard() {
   const [failed, setFailed] = useState(false);
   useEffect(() => void adminApi.stats().then(setS, () => setFailed(true)), []);
   if (failed) return <p className="text-danger">Could not load statistics.</p>;
-  if (!s) return <p className="text-ink-muted">Loading…</p>;
+  if (!s) return <p className="text-ink-muted">Loadingâ€¦</p>;
   const t = s.totals;
   const cards: [string, string][] = [
     ["Users", String(t.users)], ["Titles", String(t.titles)], ["Movies", String(t.movies ?? 0)], ["Series", String(t.series ?? 0)],
     ["Published titles", String(t.publishedTitles ?? 0)], ["Unpublished titles", String(t.unpublishedTitles ?? 0)], ["Active plans", String(t.activeSubscriptions)],
-    ["Revenue (all time)", `₹${t.revenuePaise / 100}`], ["Revenue (30 days)", `₹${t.revenueLast30Paise / 100}`], ["Failed payments", String(t.failedPayments)],
+    ["Revenue (all time)", `â‚¹${t.revenuePaise / 100}`], ["Revenue (30 days)", `â‚¹${t.revenueLast30Paise / 100}`], ["Failed payments", String(t.failedPayments)],
   ];
   const logins = Object.values(s.logins.reduce<Record<string, { day: string; ok: number; failed: number }>>((a, l) => {
     const r = (a[l.day] ??= { day: l.day, ok: 0, failed: 0 });
-    l.success ? (r.ok += l.count) : (r.failed += l.count);
+    if (l.success) {
+      r.ok += l.count;
+    } else {
+      r.failed += l.count;
+    }
     return a;
   }, {}));
   return (
@@ -47,7 +51,7 @@ export default function AdminDashboard() {
         <Chart title="Viewing activity, last 30 days" empty={s.viewsByDay.length === 0}>
           <LineChart data={s.viewsByDay}><CartesianGrid stroke="#2a2a33" /><XAxis dataKey="day" {...axis} /><YAxis allowDecimals={false} {...axis} /><Tooltip {...tip} /><Line dataKey="count" name="Plays" stroke="#f2a93b" dot={false} /></LineChart>
         </Chart>
-        <Chart title="Revenue (₹), last 30 days" empty={s.revenueByDay.length === 0}>
+        <Chart title="Revenue (â‚¹), last 30 days" empty={s.revenueByDay.length === 0}>
           <BarChart data={s.revenueByDay.map((r) => ({ day: r.day, rupees: r.paise / 100 }))}><CartesianGrid stroke="#2a2a33" /><XAxis dataKey="day" {...axis} /><YAxis {...axis} /><Tooltip {...tip} /><Bar dataKey="rupees" name="Revenue" fill="#4cc38a" /></BarChart>
         </Chart>
         <Chart title="Most watched titles" empty={s.popular.length === 0}>
@@ -57,7 +61,7 @@ export default function AdminDashboard() {
           <BarChart data={logins}><CartesianGrid stroke="#2a2a33" /><XAxis dataKey="day" {...axis} /><YAxis allowDecimals={false} {...axis} /><Tooltip {...tip} /><Bar dataKey="ok" name="Successful" stackId="a" fill="#4cc38a" /><Bar dataKey="failed" name="Failed" stackId="a" fill="#ef5350" /></BarChart>
         </Chart>
       </div>
-      <p className="text-sm text-ink-muted">Plans in use: {s.plans.length ? s.plans.map((p) => `${p.plan} ${p.count}`).join(" · ") : "none yet"}</p>
+      <p className="text-sm text-ink-muted">Plans in use: {s.plans.length ? s.plans.map((p) => `${p.plan} ${p.count}`).join(" Â· ") : "none yet"}</p>
     </div>
   );
 }

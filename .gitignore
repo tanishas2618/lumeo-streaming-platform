@@ -29,3 +29,11 @@ Thumbs.db
 .idea/
 
 /deployment-backup/
+
+# Local temporary files
+.dns-preload.cjs
+tsconfig.tsbuildinfo
+audit-report.json
+
+# Local migration backups
+Razorpay-Migration-Backup/

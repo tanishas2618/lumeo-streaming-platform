@@ -7,12 +7,13 @@ import { PLANS, PLAN_IDS } from "../services/plans";
 
 const router = Router();
 const plan = z.object({ plan: z.enum(PLAN_IDS as [string, ...string[]]) });
-const verify = z.object({ orderId: z.string().min(1), paymentId: z.string().min(1), signature: z.string().min(1) });
+const verify = z.object({ orderId: z.string().min(1).max(100), paymentId: z.string().min(1).max(100), signature: z.string().min(1).max(200) });
 const mockComplete = z.object({ orderId: z.string().min(1), outcome: z.enum(["success", "failure"]) });
 
 router.get("/plans", (_req, res) => void res.json({ plans: Object.values(PLANS) }));
 router.use(requireAuth);
 router.get("/", async (req, res) => void res.json(await svc.getBilling(req.auth!.userId)));
+router.get("/checkout-status", async (req, res) => void res.json(await svc.checkoutStatus(req.auth!.userId, z.string().min(1).max(200).parse(req.query.orderId))));
 router.get("/payments", async (req, res) => void res.json({ items: await svc.history(req.auth!.userId) }));
 router.post("/checkout", billingLimiter, async (req, res) => void res.json(await svc.createCheckout(req.auth!.userId, plan.parse(req.body).plan as never)));
 router.post("/verify", billingLimiter, async (req, res) => void res.json(await svc.verifyPayment(req.auth!.userId, verify.parse(req.body))));

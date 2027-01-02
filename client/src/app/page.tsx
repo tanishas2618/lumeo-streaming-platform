@@ -1,3 +1,4 @@
+import { LandingRedirect } from "@/components/auth/LandingRedirect";
 import { Logo } from "@/components/layout/Logo";
 import { Footer } from "@/components/layout/Footer";
 import { ButtonLink } from "@/components/ui/Button";
@@ -11,6 +12,7 @@ const features = [
 export default function LandingPage() {
   return (
     <>
+      <LandingRedirect />
       <header className="absolute inset-x-0 top-0 z-10">
         <div className="mx-auto flex h-16 max-w-[1600px] items-center justify-between px-4 md:px-12">
           <Logo />

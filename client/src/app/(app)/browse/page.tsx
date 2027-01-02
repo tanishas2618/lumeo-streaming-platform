@@ -7,7 +7,7 @@ import { Hero, HeroSkeleton } from "@/components/browse/Hero";
 import { RowsSkeleton, TitleRow } from "@/components/browse/TitleRow";
 import { titlesApi } from "@/lib/titles-api";
 
-export const metadata = { title: "Browse Â· Lumeo" };
+export const metadata = { title: "Browse · Lumeo" };
 
 export default function BrowsePage() {
   return (

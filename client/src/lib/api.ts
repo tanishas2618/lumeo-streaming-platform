@@ -46,13 +46,20 @@ function refreshSession(): Promise<boolean> {
   return refreshing;
 }
 
+// Lets the app react when a session or plan ends while a page is open.
+function announce(name: string) {
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(name));
+}
+
 export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   let res = await send(path, init);
 
   // Expired access token: refresh once, then retry the original request.
-  if (res.status === 401 && !NO_REFRESH.has(path) && (await refreshSession())) {
-    res = await send(path, init);
+  if (res.status === 401 && !NO_REFRESH.has(path)) {
+    if (await refreshSession()) res = await send(path, init);
+    else announce("lumeo:session-expired");
   }
+  if (res.status === 402) announce("lumeo:plan-required");
 
   const data = res.status === 204 ? null : await res.json().catch(() => null);
   if (!res.ok) throw new ApiError(data?.message ?? "Something went wrong.", res.status, data?.details);

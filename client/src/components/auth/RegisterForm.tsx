@@ -1,6 +1,5 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Field } from "@/components/ui/Field";
@@ -9,7 +8,6 @@ import { ApiError } from "@/lib/api";
 import { registerSchema, fieldErrors } from "@/lib/validation";
 
 export function RegisterForm() {
-  const router = useRouter();
   const { register } = useAuth();
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState("");
@@ -25,7 +23,6 @@ export function RegisterForm() {
     try {
       const { name, email, password } = parsed.data;
       await register(name, email, password);
-      router.push("/profiles");
     } catch (err) {
       if (err instanceof ApiError && err.details) setErrors(err.details);
       setFormError(err instanceof Error ? err.message : "Registration failed.");

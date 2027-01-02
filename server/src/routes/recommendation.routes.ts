@@ -2,10 +2,11 @@ import { Router } from "express";
 import { z } from "zod";
 import { FEEDBACK_TYPES } from "../models/Feedback";
 import { requireAuth } from "../middleware/auth";
+import { requireSubscription } from "../middleware/subscription";
 import * as svc from "../services/recommendation.service";
 
 const router = Router();
-router.use(requireAuth);
+router.use(requireAuth, requireSubscription);
 const q = z.object({ profileId: z.string(), page: z.coerce.number().int().min(1).default(1), limit: z.coerce.number().int().min(1).max(50).default(20) });
 const fb = z.object({ profileId: z.string(), titleId: z.string(), type: z.enum(FEEDBACK_TYPES) });
 

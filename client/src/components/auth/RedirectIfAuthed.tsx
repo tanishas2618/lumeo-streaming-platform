@@ -1,15 +1,18 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
+import { nextPath, withNext } from "@/lib/redirect";
 import { useAuth } from "./AuthProvider";
 
-/** Signed-in users do not need the login and register screens. */
+/** Sends signed-in users on from sign-in and sign-up. Reset and verification links stay usable. */
 export function RedirectIfAuthed({ children }: { children: React.ReactNode }) {
-  const { status } = useAuth();
+  const { status, subscribed } = useAuth();
   const router = useRouter();
+  const path = usePathname();
   useEffect(() => {
-    if (status === "authed") router.replace("/profiles");
-  }, [status, router]);
+    if (status !== "authed" || (path !== "/login" && path !== "/register")) return;
+    router.replace(subscribed ? withNext("/profiles", nextPath()) : "/billing");
+  }, [status, subscribed, path, router]);
   return <>{children}</>;
 }

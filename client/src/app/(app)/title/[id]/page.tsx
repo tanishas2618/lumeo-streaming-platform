@@ -13,7 +13,7 @@ type Props = { params: Promise<{ id: string }> };
 export async function generateMetadata({ params }: Props) {
   const { id } = await params;
   const detail = await titlesApi.detail(id).catch(() => null);
-  return { title: detail ? `${detail.title.title} Ã‚Â· Lumeo` : "Lumeo" };
+  return { title: detail ? `${detail.title.title} · Lumeo` : "Lumeo" };
 }
 
 export default function TitlePage({ params }: Props) {

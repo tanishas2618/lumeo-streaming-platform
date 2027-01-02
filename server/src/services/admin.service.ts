@@ -46,7 +46,7 @@ export async function stats() {
       { $group: { _id: "$plan", n: { $sum: 1 } } },
     ]),
     Payment.aggregate<{ totals: { total: number; n: number; last30: number }[]; byDay: { _id: string; paise: number }[] }>([
-      { $match: { status: "paid", provider: { $nin: ["mock", "stripe_test"] } } },
+      { $match: { status: "paid", provider: { $nin: ["mock", "stripe_test", "razorpay_test"] } } },
       {
         $facet: {
           totals: [{
@@ -65,7 +65,7 @@ export async function stats() {
         },
       },
     ]),
-    Payment.countDocuments({ status: "failed", provider: { $nin: ["mock", "stripe_test"] } }),
+    Payment.countDocuments({ status: "failed", provider: { $nin: ["mock", "stripe_test", "razorpay_test"] } }),
     WatchProgress.aggregate<{
       plays: { _id: string; n: number }[];
       popular: { title?: string; viewers: number }[];
